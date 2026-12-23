@@ -66,5 +66,5 @@ Each real source was looked at over Redwood Canyon on 2026-12-23. The blended
 result and the keyed Esri address have not been tried on a phone yet.
 
 Photo credits: USDA NAIP via California Department of Fish and Wildlife; USDA,
-USGS The National Map; Esri and its imagery partners when a key is used. Fonts: Anton and Bitter, both under the SIL Open
+USGS The National Map; Esri and its imagery partners when a key is used. Fonts: Cardo and Montserrat, both under the SIL Open
 Font License (see `fonts/`).

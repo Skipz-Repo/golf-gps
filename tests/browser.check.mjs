@@ -84,7 +84,7 @@ const ok = (name) => { results.push(name); };
 await page.goto('http://127.0.0.1:8765/');
 await page.waitForSelector('.tee');
 const flat = async (sel) => (await text(sel)).replace(/\s+/g, ' ');
-assert.match(await text('#home'), /Redwood Canyon Golf Course/i);
+assert.match(await text('#home'), /Redwood Canyon\s+Golf Course/i);
 assert.match(await text('#home'), /5,801/);
 assert.match(await text('#home'), /not on this phone yet/);
 await page.evaluate(() => document.fonts.ready);
@@ -103,27 +103,27 @@ assert.match(decodeURIComponent(overpassBody), /around:1500,37\.7261,-122\.082/)
 assert.deepEqual(await page.locator('#yard .fb .num').allInnerTexts(), ['151', '177']);   // front 138 m, back 162 m
 assert.match(await text('#note'), /Measured from you, GPS within 4 yd/);
 assert.equal(await text('.marker .num'), '1');
-assert.match(await flat('#top'), /Par 4 Yards 411 Handicap 1/);
+assert.match(await flat('#top'), /Par 4 Yards 411 Handicap 1/i);
 assert.match(await flat('#chips'), /Bunker left 137 \/ 148/);
 assert.doesNotMatch(await text('#chips'), /Creek/);      // already past it
 await page.waitForTimeout(3200); // let the 'downloaded' notice clear before the picture
 assert.ok(naipRequests > 4, 'California photo tiles were requested by default for this course');
 assert.equal(tileRequests, 0, 'the old 2 m photos are no longer the default here');
 assert.ok(shadeRequests > 2, 'terrain shading tiles were requested');
-assert.match(await text('#tools'), /Terrain: shading/);
+assert.match(await text('#tools'), /Terrain: shading/i);
 await page.click('[data-act="layer"]');
-assert.match(await text('#tools'), /Terrain: slope/);
+assert.match(await text('#tools'), /Terrain: slope/i);
 await page.waitForTimeout(400);
 assert.ok(slopeRequests > 2, 'slope colour tiles were requested after switching');
 await shot('2b-slope-layer');
 await page.click('[data-act="layer"]');
-assert.match(await text('#tools'), /Terrain: off/);
+assert.match(await text('#tools'), /Terrain: off/i);
 await page.click('[data-act="layer"]');
-assert.match(await text('#tools'), /Terrain: shading/);
+assert.match(await text('#tools'), /Terrain: shading/i);
 await shot('2-hole-live');
 ok('start round downloads the map; live yardages 151 / 164 / 177 from 150 m out; bunker 137/148; creek behind is dropped');
 
-await page.click('[data-act="menu"]');
+await page.click('[data-act="menu"]'); await shot('2c-menu');
 await page.click('#sheet [data-act="courseMap"]');
 assert.match(await text('#sheet'), /3 holes, 2 greens, 1 bunkers, 1 ponds/);
 assert.match(await text('#sheet'), /Missing holes: 4, 5/);
@@ -160,16 +160,16 @@ await page.click('[data-act="fairway"][data-v="hit"]');
 await shot('6-score');
 await page.click('[data-act="saveScore"]');
 await page.waitForFunction(() => document.querySelector('.marker .num')?.innerText === '2');
-assert.match(await flat('#top .run'), /\+1 thru 1/);
-assert.match(await flat('#top'), /Par 4 Yards 366 Handicap 7/);
+assert.match(await flat('#top .run'), /\+1 thru 1/i);
+assert.match(await flat('#top'), /Par 4 Yards 366 Handicap 7/i);
 await page.waitForTimeout(300);
 await shot('7-hole-2');
 ok('scoring: 5 on a par 4 shows +1 thru 1 and moves to hole 2');
 
 await page.click('[data-act="menu"]');
 await page.click('#sheet [data-act="scorecard"]');
-assert.match(await flat('#sheet'), /1\/1 Fairways/);
-assert.match(await flat('#sheet'), /0\/1 Greens/);
+assert.match(await flat('#sheet'), /1\/1 Fairways/i);
+assert.match(await flat('#sheet'), /0\/1 Greens/i);
 assert.equal(await page.locator('#sheet .sc .o1').first().innerText(), '5'); // a bogey gets a square
 await shot('8-scorecard');
 await page.click('#sheet [data-act="closeSheet"]');
@@ -204,7 +204,7 @@ ok('placing tee and green by hand makes an unmapped hole usable');
 // Preview mode: stand anywhere by hand.
 await page.click('[data-act="prev"]'); await page.click('[data-act="prev"]'); await page.click('[data-act="prev"]');
 await page.click('[data-act="menu"]');
-await page.click('#sheet [data-act="settings"]');
+await page.click('#sheet [data-act="settings"]'); await shot('10b-settings');
 await page.check('[data-set="preview"]');
 await page.click('#sheet [data-act="closeSheet"]');
 assert.match(await text('#note'), /Measured from the tee/);
@@ -219,14 +219,14 @@ ok('preview mode: from the tee reads 411, then follows a hand-placed marker');
 // Everything survives a reload; starting over an open round needs a second tap.
 await page.reload();
 await page.waitForSelector('[data-act="resume"]');
-assert.match(await text('#home'), /Resume round, hole 1/);
+assert.match(await text('#home'), /Resume round, hole 1/i);
 assert.match(await text('#home'), /Includes your edits/);
 await page.click('[data-act="start"]');
-assert.match(await text('[data-act="start"]'), /Tap again to end the round in progress/);
+assert.match(await text('[data-act="start"]'), /Tap again to end the round in progress/i);
 await page.click('[data-act="resume"]');
 await page.click('[data-act="menu"]');
 await page.click('#sheet [data-act="scorecard"]');
-assert.match(await flat('#sheet'), /\+1 thru 1/);
+assert.match(await flat('#sheet'), /\+1 thru 1/i);
 await page.click('#sheet [data-act="finish"]');
 await page.waitForSelector('[data-act="viewRound"]');
 await page.waitForTimeout(2800);

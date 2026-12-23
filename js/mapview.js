@@ -148,7 +148,7 @@ export class MapView {
     const { ctx, w, h, dpr } = this;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = 1;
-    ctx.fillStyle = '#16241a';
+    ctx.fillStyle = '#0b2c20';
     ctx.fillRect(0, 0, w, h);
     if (this.source?.url || this.over?.url) {
       ctx.save();

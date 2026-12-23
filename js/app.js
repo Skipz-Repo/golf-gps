@@ -9,8 +9,8 @@ import { sourceFor, OVERLAYS, LAYER_ORDER } from './tiles.js';
 import { MapView } from './mapview.js';
 
 const COURSE_IDS = ['redwood-canyon'];
-const INK = '#13261b', PAPER = '#edf0e8', STAKE = '#c4342b', WATER = '#3f86c9', SAND = '#d9c48a';
-const NUM_FONT = 'Anton, "Arial Narrow", "Roboto Condensed", sans-serif';
+const INK = '#0b2c20', PAPER = '#ffffff', STAKE = '#b3261e', WATER = '#3f86c9', SAND = '#d9c48a';
+const NUM_FONT = 'Cardo, "Iowan Old Style", Palatino, Georgia, serif';
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const svg = (d, w = 2.2) => `<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
@@ -69,7 +69,17 @@ function sure(key, el, ask) {
 function inkOn(hex) {
   const n = parseInt(hex.replace('#', ''), 16);
   const lum = (0.299 * ((n >> 16) & 255) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255)) / 255;
-  return lum > 0.55 ? INK : '#fbfcf8';
+  return lum > 0.55 ? INK : '#ffffff';
+}
+
+// "Redwood Canyon Golf Course" is set as the house name "Redwood Canyon" over "Golf Course", with "RC" in the crest.
+function splitName(name) {
+  const m = String(name).match(/^(.+?)\s+((?:golf|country)\b.*)$/i);
+  return m ? [m[1], m[2]] : [String(name), ''];
+}
+function crestOf(name) {
+  const words = splitName(name)[0].replace(/\b(the|and|at|of)\b|&/gi, ' ').trim().split(/\s+/).filter(Boolean);
+  return (words.slice(0, 2).map((w) => w[0]).join('') || 'G').toUpperCase();
 }
 
 const teeOf = (id) => S.course.tees.find((t) => t.id === id) || S.course.tees[0];
@@ -149,7 +159,7 @@ function shapesDetail() {
 function renderHome() {
   const c = S.course;
   if (!c) {
-    setHTML($('#home'), `<header class="mast"><h1>Golf GPS</h1><p>The course list did not load. Open the app once with a signal.</p></header>`);
+    setHTML($('#home'), `<header class="mast"><div class="crest" aria-hidden="true"><span>G</span></div><h1>Golf GPS</h1><p>The course list did not load. Open the app once with a signal.</p></header>`);
     return;
   }
   const picked = teeOf(S.settings.tee[c.id]);
@@ -171,8 +181,14 @@ function renderHome() {
       <span><span class="num">${t.played ? t.strokes : '–'}</span><span class="par">${t.played ? formatToPar(t.toPar) : ''}</span></span></button>`;
   }).join('') : '<p class="quiet">Finished rounds are kept here, on this phone.</p>';
 
+  const [house, kind] = splitName(c.name);
+  const place = (c.address || '').split(',').slice(-2, -1)[0]?.trim() || '';
   setHTML($('#home'), `
-    <header class="mast"><h1>${esc(c.name)}</h1><p>Par ${c.par.reduce((a, b) => a + b, 0)}, ${total} holes. ${esc((c.address || '').split(',').slice(-2, -1)[0]?.trim() || '')}</p></header>
+    <header class="mast">
+      <div class="crest" aria-hidden="true"><span>${esc(crestOf(c.name))}</span></div>
+      <h1>${esc(house)}${kind ? ` <span>${esc(kind)}</span>` : ''}</h1>
+      <ul class="about"><li>Par ${c.par.reduce((a, b) => a + b, 0)}</li><li>${total} holes</li>${place ? `<li>${esc(place)}</li>` : ''}</ul>
+    </header>
     <h2>Which tees today?</h2>
     <div class="tees">${tees}</div>
     ${open ? `<button class="btn primary" data-act="resume">Resume round, hole ${open.current}</button>
@@ -241,7 +257,7 @@ function renderPlay() {
 
   setHTML($('#top'), `
     <button class="icon" data-act="menu" aria-label="Menu">${ICON.menu}</button>
-    <div class="marker" style="--tee:${esc(tee.color)};--tee-ink:${inkOn(tee.color)}" role="img" aria-label="Hole ${n}, ${esc(tee.name)} tees"><span class="num">${n}</span></div>
+    <div class="marker" style="--tee:${esc(tee.color)};--tee-ink:${inkOn(tee.color)};--stitch:${inkOn(tee.color) === INK ? 'rgba(11,44,32,0.22)' : 'rgba(255,255,255,0.32)'}" role="img" aria-label="Hole ${n}, ${esc(tee.name)} tees"><span class="num">${n}</span></div>
     <dl class="facts">
       <div><dt>Par</dt><dd class="num">${c.par[n - 1]}</dd></div>
       <div><dt>${unit() === 'm' ? 'Metres' : 'Yards'}</dt><dd class="num">${cardYards(tee.yards[n - 1])}</dd></div>
@@ -251,9 +267,9 @@ function renderPlay() {
 
   const y = L.y;
   setHTML($('#yard'), `
-    <div class="fb"><span class="num">${fmt(y?.front)}</span><small>front</small></div>
-    <div class="pin"><span class="num">${fmt(y?.center)}</span><small>${unitWord()} to the middle</small></div>
-    <div class="fb"><span class="num">${fmt(y?.back)}</span><small>back</small></div>`);
+    <div class="fb"><span class="num${y ? '' : ' none'}">${fmt(y?.front)}</span><small>front</small></div>
+    <div class="pin"><span class="num${y ? '' : ' none'}">${fmt(y?.center)}</span><small>${unitWord()} to the middle</small></div>
+    <div class="fb"><span class="num${y ? '' : ' none'}">${fmt(y?.back)}</span><small>back</small></div>`);
 
   let note, warn = false;
   if (!L.hole) note = 'No map for this hole';
@@ -305,7 +321,7 @@ function renderPlay() {
   const b = $('#banner');
   setHTML(b, banner);
   b.hidden = !banner;
-  b.style.top = `${$('#top').offsetHeight + 8}px`;
+  b.style.top = `${$('#top').offsetHeight + 22}px`; // clears the tail of the ribbon
 
   setHTML($('#credit'), [S.map?.source?.credit, S.map?.over?.credit, S.shapes?.source === 'osm' ? 'Shapes © OpenStreetMap contributors' : ''].filter(Boolean).map(esc).join('<br>'));
   S.map?.render();
@@ -313,7 +329,7 @@ function renderPlay() {
 
 function pad() {
   const b = $('#banner');
-  return { top: $('#top').offsetHeight + (b.hidden ? 0 : b.offsetHeight + 8) + 16, bottom: $('#dock').offsetHeight + 16 };
+  return { top: $('#top').offsetHeight + (b.hidden ? 0 : b.offsetHeight + 22) + 18, bottom: $('#dock').offsetHeight + 16 };
 }
 
 function reframe() {
@@ -350,16 +366,16 @@ function onMapTap(p) {
 
 // A small card-stock label with a number in it. `band` colours its left edge.
 function tag(ctx, x, y, text, { band = null, dark = false, size = 16 } = {}) {
-  ctx.font = `400 ${size}px ${NUM_FONT}`;
+  ctx.font = `700 ${size}px ${NUM_FONT}`;
   const w = ctx.measureText(text).width + 12 + (band ? 4 : 0), h = size + 9;
   const left = x - w / 2, top = y - h / 2;
   ctx.fillStyle = dark ? INK : PAPER;
   ctx.strokeStyle = dark ? PAPER : INK;
-  ctx.lineWidth = 1.5;
+  ctx.lineWidth = 1;
   ctx.beginPath();
-  ctx.roundRect ? ctx.roundRect(left, top, w, h, 4) : ctx.rect(left, top, w, h);
+  ctx.rect(left, top, w, h);
   ctx.fill(); ctx.stroke();
-  if (band) { ctx.fillStyle = band; ctx.fillRect(left + 1.5, top + 1.5, 4, h - 3); }
+  if (band) { ctx.fillStyle = band; ctx.fillRect(left + 1, top + 1, 3, h - 2); }
   ctx.fillStyle = dark ? PAPER : INK;
   ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
   ctx.fillText(text, x + (band ? 2 : 0), y + 1);
@@ -453,7 +469,7 @@ function drawOverlay(ctx, v) {
       const q = P(s);
       ctx.beginPath(); ctx.arc(q.x, q.y, 10, 0, 7); ctx.fillStyle = INK; ctx.fill();
       ctx.strokeStyle = PAPER; ctx.lineWidth = 2; ctx.stroke();
-      ctx.fillStyle = PAPER; ctx.font = `400 13px ${NUM_FONT}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillStyle = PAPER; ctx.font = `700 13px ${NUM_FONT}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
       ctx.fillText(String(i + 1), q.x, q.y + 1);
     });
   }
@@ -643,12 +659,12 @@ function sheetScorecard(round) {
 
 function sheetMenu() {
   openSheet('menu', `<h2>Hole ${cur()}</h2><p class="sub">${esc(S.course.name)}</p>
-    <button class="btn" data-act="scorecard">Scorecard</button>
+    <nav class="menu"><button class="btn" data-act="scorecard">Scorecard</button>
     <button class="btn" data-act="shots">Shots on this hole</button>
     <button class="btn" data-act="editHole">Edit this hole</button>
     <button class="btn" data-act="courseMap">Course map</button>
     <button class="btn" data-act="settings">Settings</button>
-    <button class="btn" data-act="leave">Leave round (it stays open)</button>`);
+    <button class="btn" data-act="leave">Leave round (it stays open)</button></nav>`);
 }
 
 function sheetCourseMap() {

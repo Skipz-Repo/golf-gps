@@ -1,11 +1,11 @@
 // Keeps the app itself available without a signal. Network first, so a new
 // version shows up as soon as the phone is online; the saved copy is the
 // fallback. Aerial photo tiles are not stored here.
-const CACHE = 'golf-gps-v2';
+const CACHE = 'golf-gps-v3';
 const SHELL = [
   './', 'index.html', 'css/app.css', 'manifest.webmanifest',
   'js/app.js', 'js/geo.js', 'js/course.js', 'js/osm.js', 'js/score.js', 'js/store.js', 'js/tiles.js', 'js/mapview.js',
-  'courses/redwood-canyon.scorecard.json', 'icons/icon-180.png', 'icons/icon-192.png', 'fonts/anton.woff', 'fonts/bitter.woff',
+  'courses/redwood-canyon.scorecard.json', 'icons/icon-180.png', 'icons/icon-192.png', 'fonts/cardo.woff', 'fonts/cardo-bold.woff', 'fonts/cardo-italic.woff', 'fonts/montserrat.woff',
 ];
 
 self.addEventListener('install', (e) => {
