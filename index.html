@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<title>Golf GPS</title>
+<meta name="description" content="Personal golf GPS: live yardages, hole maps, shot tracking and scoring.">
+<meta name="theme-color" content="#edf0e8">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Golf GPS">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<link rel="icon" type="image/png" href="icons/icon-192.png">
+<link rel="preload" href="fonts/anton.woff" as="font" type="font/woff" crossorigin>
+<link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+<main id="home" class="screen"></main>
+
+<section id="play" class="screen" hidden>
+  <canvas id="map" aria-label="Hole map"></canvas>
+  <header id="top"></header>
+  <div id="banner" hidden></div>
+  <footer id="dock">
+    <div id="tools"></div>
+    <div id="credit"></div>
+    <div id="yard"></div>
+    <p id="note" class="note"></p>
+    <div id="chips"></div>
+    <div id="bar"></div>
+  </footer>
+</section>
+
+<div id="scrim" data-act="closeSheet" hidden></div>
+<section id="sheet" role="dialog" aria-modal="true" hidden></section>
+<div id="toast" role="status" hidden></div>
+
+<script type="module" src="js/app.js"></script>
+</body>
+</html>

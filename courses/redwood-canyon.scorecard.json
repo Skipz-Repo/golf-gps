@@ -1,0 +1,210 @@
+{
+  "id": "redwood-canyon",
+  "name": "Redwood Canyon Golf Course",
+  "address": "17007 Redwood Road, Castro Valley, CA 94546",
+  "approxCenter": {
+    "lat": 37.7261,
+    "lon": -122.082
+  },
+  "source": {
+    "scorecardImage": "https://redwoodcanyongolf.com/wp-content/uploads/2025/01/socrecard-001.jpg",
+    "page": "https://redwoodcanyongolf.com/course-information/",
+    "cardDate": "2017-09-13",
+    "readOn": "2026-12-23",
+    "note": "Read from the scorecard image on the course website. Front/back/total sums verified against the card for all three tees. Operator listing (KemperSports) shows 5,990 yd, 69.2/123, so a newer card may exist: confirm against the card handed out at the pro shop."
+  },
+  "par": [
+    4,
+    4,
+    3,
+    5,
+    3,
+    4,
+    3,
+    4,
+    5,
+    4,
+    4,
+    5,
+    3,
+    4,
+    4,
+    3,
+    4,
+    5
+  ],
+  "handicap": {
+    "men": [
+      1,
+      7,
+      13,
+      3,
+      11,
+      15,
+      9,
+      17,
+      5,
+      2,
+      18,
+      8,
+      16,
+      12,
+      4,
+      6,
+      10,
+      14
+    ],
+    "women": [
+      5,
+      7,
+      17,
+      3,
+      15,
+      9,
+      13,
+      11,
+      1,
+      10,
+      14,
+      2,
+      18,
+      12,
+      6,
+      16,
+      8,
+      4
+    ]
+  },
+  "tees": [
+    {
+      "id": "blue",
+      "name": "Blue",
+      "color": "#1f4e9c",
+      "recommendedHandicap": "0-7",
+      "ratings": [
+        {
+          "who": "men",
+          "rating": 68.2,
+          "slope": 118
+        }
+      ],
+      "yards": [
+        411,
+        366,
+        133,
+        469,
+        149,
+        328,
+        161,
+        310,
+        564,
+        386,
+        264,
+        475,
+        131,
+        296,
+        375,
+        166,
+        346,
+        471
+      ],
+      "out": 2891,
+      "in": 2910,
+      "total": 5801
+    },
+    {
+      "id": "white",
+      "name": "White",
+      "color": "#ffffff",
+      "recommendedHandicap": "8-29",
+      "ratings": [
+        {
+          "who": "men",
+          "rating": 66.9,
+          "slope": 116
+        },
+        {
+          "who": "women",
+          "rating": 71.8,
+          "slope": 124
+        }
+      ],
+      "yards": [
+        394,
+        344,
+        118,
+        448,
+        135,
+        311,
+        146,
+        296,
+        495,
+        354,
+        249,
+        460,
+        121,
+        269,
+        363,
+        153,
+        329,
+        444
+      ],
+      "out": 2687,
+      "in": 2742,
+      "total": 5429
+    },
+    {
+      "id": "gold",
+      "name": "Gold",
+      "color": "#b89a5a",
+      "recommendedHandicap": "30+",
+      "ratings": [
+        {
+          "who": "unspecified",
+          "rating": 70.3,
+          "slope": 120
+        }
+      ],
+      "yards": [
+        381,
+        327,
+        107,
+        432,
+        124,
+        297,
+        135,
+        286,
+        475,
+        328,
+        238,
+        449,
+        113,
+        258,
+        354,
+        144,
+        317,
+        423
+      ],
+      "out": 2564,
+      "in": 2624,
+      "total": 5188
+    }
+  ],
+  "localRules": [
+    "All creeks are played as lateral water hazards: drop at point of entry, no closer to the hole, one stroke penalty.",
+    "Out of bounds is defined by white stakes. The maintenance yard and parking lot on hole 18 are out of bounds.",
+    "Drainage ditches on holes 4, 9 and 11, staked trees and internal fences: free drop within one club length, no closer to the hole.",
+    "Drop areas on hole 3 (just over the bridge on the right) and hole 14 (just before the bridge on the left).",
+    "Par 3s are cart path only."
+  ],
+  "holeNotes": {
+    "3": "Drop area just over the bridge on the right.",
+    "4": "Drainage ditch (free relief).",
+    "9": "Drainage ditch (free relief).",
+    "11": "Drainage ditch (free relief).",
+    "14": "Drop area just before the bridge on the left.",
+    "18": "Maintenance yard and parking lot are out of bounds."
+  },
+  "imagery": "naipca",
+  "state": "CA"
+}

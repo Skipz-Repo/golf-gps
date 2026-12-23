@@ -1,0 +1,832 @@
+// Screens and wiring. The maths lives in geo.js / course.js / score.js.
+
+import { distance, toYards } from './geo.js';
+import { teePoint, greenCenter, greenRing, greenYardages, hazardsInPlay, frameHole, defaultName } from './course.js';
+import { fetchCourseShapes, parseOverpass } from './osm.js';
+import { DEFAULT_CLUBS, newRound, totals, formatToPar, shotLengths, clubStats } from './score.js';
+import * as store from './store.js';
+import { sourceFor, OVERLAYS, LAYER_ORDER } from './tiles.js';
+import { MapView } from './mapview.js';
+
+const COURSE_IDS = ['redwood-canyon'];
+const INK = '#13261b', PAPER = '#edf0e8', STAKE = '#c4342b', WATER = '#3f86c9', SAND = '#d9c48a';
+const NUM_FONT = 'Anton, "Arial Narrow", "Roboto Condensed", sans-serif';
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const svg = (d, w = 2.2) => `<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
+const ICON = {
+  menu: svg('<path d="M4 7h16M4 12h16M4 17h16"/>'),
+  prev: svg('<path d="M15 5l-7 7 7 7"/>', 2.6),
+  next: svg('<path d="M9 5l7 7-7 7"/>', 2.6),
+  close: svg('<path d="M6 6l12 12M18 6L6 18"/>'),
+  target: svg('<circle cx="12" cy="12" r="6"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/>'),
+  minus: svg('<path d="M6 12h12"/>', 2.6),
+  plus: svg('<path d="M6 12h12M12 6v12"/>', 2.6),
+};
+
+const S = {
+  settings: store.loadSettings(),
+  courses: [], course: null, shapes: null,
+  round: null,
+  gps: { pos: null, acc: null, at: 0, err: null },
+  sim: null, measure: null, placing: false, edit: null,
+  auto: true, framedAt: null, live: null,
+  map: null, watch: null, wake: null, busy: false,
+  draft: null, shotSel: null, sheet: null, fromMark: false, sure: null,
+};
+
+// ---------- small helpers ----------
+
+const unit = () => (S.settings.units === 'm' ? 'm' : 'yd');
+const unitWord = () => (S.settings.units === 'm' ? 'metres' : 'yards');
+const fmt = (m) => (m == null || !isFinite(m) ? '–' : String(Math.round(S.settings.units === 'm' ? m : toYards(m))));
+const cardYards = (y) => (S.settings.units === 'm' ? Math.round(y / 1.0936133) : y);
+const last = new WeakMap();
+function setHTML(el, html) { // only touch the page when something changed, so taps are never lost to a redraw
+  if (last.get(el) === html) return;
+  last.set(el, html);
+  el.innerHTML = html;
+}
+let toastTimer;
+function toast(msg, ms = 2600) {
+  const t = $('#toast');
+  t.textContent = msg;
+  t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { t.hidden = true; }, ms);
+}
+// Destructive buttons need a second tap within four seconds.
+let sureTimer;
+function sure(key, el, ask) {
+  if (S.sure === key) { S.sure = null; clearTimeout(sureTimer); return true; }
+  S.sure = key;
+  const was = el.textContent;
+  el.textContent = ask;
+  clearTimeout(sureTimer);
+  sureTimer = setTimeout(() => { S.sure = null; if (el.isConnected) el.textContent = was; }, 4000);
+  return false;
+}
+function inkOn(hex) {
+  const n = parseInt(hex.replace('#', ''), 16);
+  const lum = (0.299 * ((n >> 16) & 255) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255)) / 255;
+  return lum > 0.55 ? INK : '#fbfcf8';
+}
+
+const teeOf = (id) => S.course.tees.find((t) => t.id === id) || S.course.tees[0];
+const chosenTee = () => teeOf(S.round?.teeId || S.settings.tee[S.course.id]);
+const holeShape = (n) => S.shapes?.holes?.find((h) => h.n === n) || null;
+const cur = () => S.round.current;
+const rec = (n = cur()) => S.round.holes[n - 1];
+const inPlay = () => !$('#play').hidden;
+const openRound = () => store.loadRounds().find((r) => !r.finishedAt && r.courseId === S.course.id);
+
+function gpsUsable() {
+  const g = S.gps;
+  return !!g.pos && Date.now() - g.at < 60000 && distance(g.pos, S.course.approxCenter) < 4000;
+}
+function playerPos() {
+  if (S.settings.preview) return S.sim;
+  return gpsUsable() ? S.gps.pos : S.sim;
+}
+const canPlace = () => S.settings.preview || !gpsUsable();
+
+// ---------- data ----------
+
+async function loadCourses() {
+  for (const id of COURSE_IDS) {
+    try {
+      const r = await fetch(`courses/${id}.scorecard.json`);
+      if (r.ok) S.courses.push(await r.json());
+    } catch { /* offline first run: nothing to show yet */ }
+  }
+  S.course = S.courses[0] || null;
+  if (!S.course) return;
+  S.shapes = store.loadShapes(S.course.id);
+  if (!S.shapes && S.course.shapesFile) {
+    try {
+      const r = await fetch(`courses/${S.course.shapesFile}`);
+      if (r.ok) S.shapes = await r.json();
+    } catch { /* fine: can be downloaded later */ }
+  }
+}
+
+async function downloadShapes() {
+  if (S.busy) return false;
+  S.busy = true;
+  refreshSheetOrHome();
+  let ok = false;
+  try {
+    const json = await fetchCourseShapes(S.course.approxCenter, 1500);
+    const parsed = parseOverpass(json, { center: S.course.approxCenter, expectedHoles: S.course.par.length });
+    if (!parsed.holes.length) throw new Error('none');
+    S.shapes = { holes: parsed.holes, report: parsed.report, source: 'osm', at: Date.now() };
+    ok = true;
+    toast(store.saveShapes(S.course.id, S.shapes)
+      ? `Course map downloaded: ${parsed.report.holes} of ${S.course.par.length} holes`
+      : 'Course map downloaded, but this phone is out of storage so it will not be kept');
+  } catch (e) {
+    toast(e.message === 'none' ? 'No golf holes are mapped there yet. You can place them by hand.' : 'The course map did not download. Check your signal and try again.', 3600);
+  }
+  S.busy = false;
+  refreshSheetOrHome();
+  if (inPlay()) { renderPlay(); reframe(); }
+  return ok;
+}
+
+function shapesDetail() {
+  const r = S.shapes?.report;
+  if (!S.shapes) return 'The course map is not on this phone yet.';
+  if (!r) return `Placed by hand: ${S.shapes.holes.length} hole${S.shapes.holes.length === 1 ? '' : 's'}.`;
+  let text = `${r.holes} holes, ${r.greens} greens, ${r.bunkers} bunkers, ${r.water} ponds and ${r.creekSections} stretches of creek.`;
+  if (r.missingHoles.length) text += ` Missing holes: ${r.missingHoles.join(', ')}.`;
+  if (r.missingGreens.length) text += ` No green shape on: ${r.missingGreens.join(', ')}.`;
+  if (S.shapes.edited) text += ' Includes your edits.';
+  return text;
+}
+
+// ---------- home ----------
+
+function renderHome() {
+  const c = S.course;
+  if (!c) {
+    setHTML($('#home'), `<header class="mast"><h1>Golf GPS</h1><p>The course list did not load. Open the app once with a signal.</p></header>`);
+    return;
+  }
+  const picked = teeOf(S.settings.tee[c.id]);
+  const open = openRound();
+  const done = store.loadRounds().filter((r) => r.finishedAt);
+  const total = c.par.length;
+  const tees = c.tees.map((t) => {
+    const rt = t.ratings[0];
+    return `<button class="tee" data-act="pickTee" data-id="${esc(t.id)}" aria-pressed="${t.id === picked.id}" style="--tee:${esc(t.color)}">
+      <i></i><span class="name">${esc(t.name)}</span><span class="num">${cardYards(t.total).toLocaleString()}</span><span class="rate">${rt.rating} / ${rt.slope}</span></button>`;
+  }).join('');
+  const mapNote = S.busy ? 'Downloading the course map…'
+    : !S.shapes ? 'The course map is not on this phone yet. Starting a round downloads it, which needs a signal once.'
+    : `Course map ready for ${S.shapes.holes.length} of ${total} holes.${S.shapes.edited ? ' Includes your edits.' : ''}`;
+  const history = done.length ? done.slice(0, 10).map((r) => {
+    const t = totals(r, c);
+    return `<button class="round" data-act="viewRound" data-id="${esc(r.id)}"><span><b>${new Date(r.startedAt).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' })}</b>
+      <small>${esc(teeOf(r.teeId).name)} tees, ${t.played} holes</small></span>
+      <span><span class="num">${t.played ? t.strokes : '–'}</span><span class="par">${t.played ? formatToPar(t.toPar) : ''}</span></span></button>`;
+  }).join('') : '<p class="quiet">Finished rounds are kept here, on this phone.</p>';
+
+  setHTML($('#home'), `
+    <header class="mast"><h1>${esc(c.name)}</h1><p>Par ${c.par.reduce((a, b) => a + b, 0)}, ${total} holes. ${esc((c.address || '').split(',').slice(-2, -1)[0]?.trim() || '')}</p></header>
+    <h2>Which tees today?</h2>
+    <div class="tees">${tees}</div>
+    ${open ? `<button class="btn primary" data-act="resume">Resume round, hole ${open.current}</button>
+              <button class="btn" data-act="start" ${S.busy ? 'disabled' : ''}>Start a new round</button>`
+           : `<button class="btn primary" data-act="start" ${S.busy ? 'disabled' : ''}>${S.busy ? 'Getting the course map…' : 'Start round'}</button>`}
+    <p class="mapnote">${esc(mapNote)} <button class="link" data-act="courseMap">Course map</button></p>
+    <section class="ledger"><h2>Rounds</h2>${history}</section>
+    <nav class="foot"><button class="link" data-act="stats">My distances</button><button class="link" data-act="settings">Settings</button></nav>`);
+}
+
+function showHome() {
+  stopGps();
+  keepAwake(false);
+  $('#play').hidden = true;
+  $('#home').hidden = false;
+  closeSheet();
+  renderHome();
+}
+
+// ---------- play ----------
+
+function enterPlay(round) {
+  S.round = round;
+  S.measure = null; S.edit = null; S.placing = false; S.auto = true; S.framedAt = null;
+  $('#home').hidden = true;
+  $('#play').hidden = false;
+  if (!S.map) {
+    S.map = new MapView($('#map'), { center: S.course.approxCenter, zoom: 16, source: sourceFor(S.settings, S.course) });
+    S.map.setOverlay(OVERLAYS[S.settings.layer] || null);
+    S.map.overlay = drawOverlay;
+    S.map.onTap = onMapTap;
+    S.map.onUserMove = () => { if (S.auto) { S.auto = false; renderPlay(); } };
+    document.fonts?.ready.then(() => S.map.render());
+  } else {
+    S.map.resize();
+  }
+  startGps();
+  keepAwake(S.settings.keepAwake);
+  renderPlay();
+  reframe();
+}
+
+function computeLive() {
+  const h = holeShape(cur());
+  const me = playerPos();
+  const from = me || (h && teePoint(h)) || null;
+  S.live = {
+    hole: h, me, from, fromTee: !me,
+    y: h && from ? greenYardages(from, h) : null,
+    hz: h && from ? hazardsInPlay(from, h).slice(0, 6) : [],
+  };
+}
+
+function hazardText(z) {
+  const side = { L: ' left', R: ' right', X: ' crosses', C: '' }[z.side];
+  const a = fmt(z.reach), b = fmt(z.carry);
+  const nums = z.runs ? `${a}–${b}` : (+b - +a >= 3 ? `${a} / ${b}` : a);
+  return { label: `${z.name}${side}`, nums };
+}
+
+function renderPlay() {
+  if (!S.round) return;
+  computeLive();
+  const n = cur(), c = S.course, r = rec(), L = S.live;
+  const t = totals(S.round, c), tee = chosenTee();
+
+  setHTML($('#top'), `
+    <button class="icon" data-act="menu" aria-label="Menu">${ICON.menu}</button>
+    <div class="marker" style="--tee:${esc(tee.color)};--tee-ink:${inkOn(tee.color)}" role="img" aria-label="Hole ${n}, ${esc(tee.name)} tees"><span class="num">${n}</span></div>
+    <dl class="facts">
+      <div><dt>Par</dt><dd class="num">${c.par[n - 1]}</dd></div>
+      <div><dt>${unit() === 'm' ? 'Metres' : 'Yards'}</dt><dd class="num">${cardYards(tee.yards[n - 1])}</dd></div>
+      <div><dt>Handicap</dt><dd class="num">${c.handicap.men[n - 1]}</dd></div>
+    </dl>
+    <div class="run">${t.played ? `<span class="num">${formatToPar(t.toPar)}</span><span>thru ${t.played}</span>` : ''}</div>`);
+
+  const y = L.y;
+  setHTML($('#yard'), `
+    <div class="fb"><span class="num">${fmt(y?.front)}</span><small>front</small></div>
+    <div class="pin"><span class="num">${fmt(y?.center)}</span><small>${unitWord()} to the middle</small></div>
+    <div class="fb"><span class="num">${fmt(y?.back)}</span><small>back</small></div>`);
+
+  let note, warn = false;
+  if (!L.hole) note = 'No map for this hole';
+  else if (y?.onGreen) note = 'You are on the green';
+  else if (L.fromTee) note = 'Measured from the tee';
+  else if (S.settings.preview || !gpsUsable()) note = 'Measured from your marker';
+  else if (S.gps.acc > 15) { note = `Weak GPS, only within ${fmt(S.gps.acc)} ${unit()}`; warn = true; }
+  else note = `Measured from you, GPS within ${fmt(S.gps.acc)} ${unit()}`;
+  const noteEl = $('#note');
+  noteEl.textContent = note;
+  noteEl.className = warn ? 'note warn' : 'note';
+
+  setHTML($('#chips'), L.hz.map((z) => {
+    const h = hazardText(z);
+    return `<span class="tag ${esc(z.type)}">${esc(h.label)}<span class="num">${h.nums}</span></span>`;
+  }).join(''));
+
+  const scoreLine = r.strokes != null ? `${r.strokes}${r.putts != null ? `, ${r.putts} putt${r.putts === 1 ? '' : 's'}` : ''}` : 'not entered';
+  setHTML($('#bar'), `
+    <button data-act="prev" aria-label="Previous hole">${ICON.prev}</button>
+    <button class="primary" data-act="mark"><span>Mark shot<small>${r.shots.length ? `${r.shots.length} marked` : 'where you stand'}</small></span></button>
+    <button data-act="score"><span>Score<small>${scoreLine}</small></span></button>
+    <button data-act="next" aria-label="Next hole">${ICON.next}</button>`);
+
+  setHTML($('#tools'), [
+    S.measure ? `<button data-act="clearMeasure">${ICON.close}Clear</button>` : '',
+    canPlace() && !S.edit ? `<button data-act="placeMe" aria-pressed="${S.placing}">Place me</button>` : '',
+    !S.auto ? `<button data-act="recenter">${ICON.target}Re-center</button>` : '',
+    !S.edit ? `<button data-act="layer">Terrain: ${OVERLAYS[S.settings.layer]?.label || 'off'}</button>` : '',
+  ].join(''));
+
+  let banner = '';
+  if (S.edit) {
+    const tools = [['tee', 'Tee'], ['green', 'Green'], ['bunker', 'Bunker'], ['water', 'Water'], ['creek', 'Creek']]
+      .map(([k, l]) => `<button data-act="editTool" data-tool="${k}" aria-pressed="${S.edit.tool === k}">${l}</button>`).join('');
+    banner = `<b>Editing hole ${n}.</b> Choose what to place, then tap the map.
+      <div class="tools">${tools}<button data-act="editList">Remove</button><button data-act="editDone">Done</button></div>`;
+  } else if (S.placing) {
+    banner = 'Tap the map where you want to stand.';
+  } else if (!L.hole) {
+    banner = 'No map for this hole yet. Open the menu to download the course map, or choose Edit this hole to place the tee and green yourself.';
+  } else if (S.settings.preview && !S.sim) {
+    banner = 'Preview mode is on. Tap Place me, then tap the map to stand anywhere on the hole.';
+  } else if (!S.settings.preview && !gpsUsable() && !S.sim) {
+    if (S.gps.err === 'denied') banner = 'Location is turned off for this app. Allow it in your phone settings, or tap Place me to try the hole from anywhere.';
+    else if (S.gps.pos) banner = 'You are not at the course, so distances are from the tee. Tap Place me to try any spot.';
+    else banner = 'Waiting for GPS. Distances are from the tee until it locks on.';
+  }
+  const b = $('#banner');
+  setHTML(b, banner);
+  b.hidden = !banner;
+  b.style.top = `${$('#top').offsetHeight + 8}px`;
+
+  setHTML($('#credit'), [S.map?.source?.credit, S.map?.over?.credit, S.shapes?.source === 'osm' ? 'Shapes © OpenStreetMap contributors' : ''].filter(Boolean).map(esc).join('<br>'));
+  S.map?.render();
+}
+
+function pad() {
+  const b = $('#banner');
+  return { top: $('#top').offsetHeight + (b.hidden ? 0 : b.offsetHeight + 8) + 16, bottom: $('#dock').offsetHeight + 16 };
+}
+
+function reframe() {
+  if (!S.map || !S.round) return;
+  const h = holeShape(cur());
+  const me = playerPos();
+  const f = h && frameHole(h, me);
+  if (f) S.map.fit(f, pad());
+  else S.map.setView({ center: (h && teePoint(h)) || me || S.course.approxCenter, zoom: 16.5, bearing: 0 });
+  S.framedAt = me;
+}
+
+function goHole(n) {
+  S.round.current = Math.max(1, Math.min(S.course.par.length, n));
+  S.measure = null; S.placing = false; S.auto = true;
+  if (S.edit) S.edit.tool = null;
+  store.saveRound(S.round);
+  renderPlay();
+  reframe();
+}
+
+function onMapTap(p) {
+  if (S.edit) { if (S.edit.tool) applyEdit(p); return; }
+  if (S.placing) {
+    S.sim = p; S.placing = false; S.auto = true;
+    renderPlay(); reframe();
+    return;
+  }
+  S.measure = p;
+  renderPlay();
+}
+
+// ---------- drawing on the map ----------
+
+// A small card-stock label with a number in it. `band` colours its left edge.
+function tag(ctx, x, y, text, { band = null, dark = false, size = 16 } = {}) {
+  ctx.font = `400 ${size}px ${NUM_FONT}`;
+  const w = ctx.measureText(text).width + 12 + (band ? 4 : 0), h = size + 9;
+  const left = x - w / 2, top = y - h / 2;
+  ctx.fillStyle = dark ? INK : PAPER;
+  ctx.strokeStyle = dark ? PAPER : INK;
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.roundRect ? ctx.roundRect(left, top, w, h, 4) : ctx.rect(left, top, w, h);
+  ctx.fill(); ctx.stroke();
+  if (band) { ctx.fillStyle = band; ctx.fillRect(left + 1.5, top + 1.5, 4, h - 3); }
+  ctx.fillStyle = dark ? PAPER : INK;
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText(text, x + (band ? 2 : 0), y + 1);
+}
+
+function drawOverlay(ctx, v) {
+  if (!S.round || !S.live) return;
+  const { hole: h, me, from, y, hz } = S.live;
+  const P = (p) => v.project(p);
+  const trace = (pts, close) => {
+    ctx.beginPath();
+    pts.forEach((p, i) => { const q = P(p); i ? ctx.lineTo(q.x, q.y) : ctx.moveTo(q.x, q.y); });
+    if (close) ctx.closePath();
+  };
+  const cased = (width, colour, casing = 'rgba(8,16,11,0.55)') => {
+    ctx.strokeStyle = casing; ctx.lineWidth = width + 2.4; ctx.stroke();
+    ctx.strokeStyle = colour; ctx.lineWidth = width; ctx.stroke();
+  };
+  ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+
+  if (h) {
+    for (const f of h.fairways || []) { trace(f, true); ctx.fillStyle = 'rgba(190,230,160,0.16)'; ctx.fill(); }
+    for (const t of h.teeBoxes || []) { trace(t, true); ctx.strokeStyle = 'rgba(255,255,255,0.7)'; ctx.lineWidth = 1.3; ctx.stroke(); }
+    for (const z of h.hazards || []) {
+      const wet = z.type === 'water' || z.type === 'creek';
+      if (z.shape === 'ring') {
+        trace(z.pts, true);
+        ctx.fillStyle = wet ? 'rgba(63,134,201,0.45)' : 'rgba(217,196,138,0.6)'; ctx.fill();
+        ctx.strokeStyle = wet ? STAKE : '#7d6c36'; ctx.lineWidth = wet ? 2 : 1.3; ctx.stroke(); // red line = penalty area, as on the course card
+      } else if (z.shape === 'line') {
+        trace(z.pts, false);
+        ctx.strokeStyle = STAKE; ctx.lineWidth = 6; ctx.stroke();
+        ctx.strokeStyle = wet ? WATER : SAND; ctx.lineWidth = 3; ctx.stroke();
+      } else {
+        const q = P(z.pts[0]);
+        ctx.beginPath(); ctx.arc(q.x, q.y, 7, 0, 7);
+        ctx.fillStyle = wet ? WATER : z.type === 'bunker' ? SAND : STAKE; ctx.fill();
+        ctx.strokeStyle = wet ? STAKE : INK; ctx.lineWidth = 2; ctx.stroke();
+      }
+    }
+    if (h.line?.length >= 2) {
+      trace(h.line, false);
+      ctx.setLineDash([3, 8]); ctx.strokeStyle = 'rgba(255,255,255,0.45)'; ctx.lineWidth = 1.4; ctx.stroke(); ctx.setLineDash([]);
+    }
+    const ring = greenRing(h);
+    if (ring) {
+      trace(ring, true);
+      ctx.fillStyle = 'rgba(255,255,255,0.12)'; ctx.fill();
+      ctx.setLineDash(h.green.approx ? [6, 5] : []);
+      cased(2, '#fff');
+      ctx.setLineDash([]);
+    }
+    const tp = teePoint(h);
+    if (tp) {
+      const q = P(tp), tee = chosenTee();
+      ctx.fillStyle = tee.color; ctx.fillRect(q.x - 5, q.y - 5, 10, 10);
+      ctx.strokeStyle = INK; ctx.lineWidth = 1.5; ctx.strokeRect(q.x - 5, q.y - 5, 10, 10);
+    }
+  }
+
+  const g = h && greenCenter(h);
+  if (from && g) {
+    const a = P(from), b = P(g);
+    ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y);
+    cased(1.6, '#fff', 'rgba(8,16,11,0.4)');
+  }
+  if (y?.frontPoint) for (const p of [y.frontPoint, y.backPoint]) {
+    const q = P(p);
+    ctx.beginPath(); ctx.arc(q.x, q.y, 3.6, 0, 7); ctx.fillStyle = '#fff'; ctx.fill();
+    ctx.strokeStyle = INK; ctx.lineWidth = 1.2; ctx.stroke();
+  }
+  if (g) { // the flag: the only yellow on the screen
+    const q = P(g);
+    ctx.beginPath(); ctx.moveTo(q.x, q.y); ctx.lineTo(q.x, q.y - 20); cased(2, '#fff');
+    ctx.beginPath(); ctx.moveTo(q.x, q.y - 20); ctx.lineTo(q.x + 13, q.y - 15); ctx.lineTo(q.x, q.y - 10); ctx.closePath();
+    ctx.fillStyle = '#ffd43b'; ctx.fill(); ctx.strokeStyle = INK; ctx.lineWidth = 1.2; ctx.stroke();
+  }
+
+  hz.slice(0, 4).forEach((z) => { // one label per hazard, sitting on its near edge
+    if (!z.reachPoint) return;
+    const q = P(z.reachPoint), t = hazardText(z);
+    tag(ctx, q.x, q.y, z.runs ? fmt(z.reach) : t.nums, { band: z.type === 'bunker' ? '#b39a52' : STAKE, size: 15 });
+  });
+
+  const shots = rec().shots;
+  if (shots.length) {
+    trace(shots, false);
+    ctx.strokeStyle = PAPER; ctx.lineWidth = 4.5; ctx.stroke();
+    ctx.strokeStyle = INK; ctx.lineWidth = 2.2; ctx.stroke();
+    shots.forEach((s, i) => {
+      const q = P(s);
+      ctx.beginPath(); ctx.arc(q.x, q.y, 10, 0, 7); ctx.fillStyle = INK; ctx.fill();
+      ctx.strokeStyle = PAPER; ctx.lineWidth = 2; ctx.stroke();
+      ctx.fillStyle = PAPER; ctx.font = `400 13px ${NUM_FONT}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText(String(i + 1), q.x, q.y + 1);
+    });
+  }
+
+  if (S.measure) {
+    const m = P(S.measure);
+    if (from) {
+      const a = P(from);
+      ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(m.x, m.y);
+      if (g) { const b = P(g); ctx.lineTo(b.x, b.y); }
+      ctx.setLineDash([7, 6]); cased(2, '#fff'); ctx.setLineDash([]);
+    }
+    ctx.beginPath(); ctx.arc(m.x, m.y, 12, 0, 7); cased(2.4, '#fff');
+    ctx.beginPath(); ctx.arc(m.x, m.y, 2.6, 0, 7); ctx.fillStyle = '#fff'; ctx.fill();
+    if (from) tag(ctx, m.x, m.y + 30, `${fmt(distance(from, S.measure))} ${unit()}`, { size: 19 });
+    if (g) tag(ctx, m.x, m.y - 30, `leaves ${fmt(distance(S.measure, g))}`, { dark: true, size: 16 });
+  }
+
+  if (me) {
+    const q = P(me);
+    const acc = !S.settings.preview && gpsUsable() ? S.gps.acc / v.metresPerPixel() : 0;
+    if (acc > 12) { ctx.beginPath(); ctx.arc(q.x, q.y, acc, 0, 7); ctx.fillStyle = 'rgba(47,140,255,0.18)'; ctx.fill(); }
+    ctx.beginPath(); ctx.arc(q.x, q.y, 9.5, 0, 7); ctx.fillStyle = '#fff'; ctx.fill();
+    ctx.beginPath(); ctx.arc(q.x, q.y, 6.5, 0, 7); ctx.fillStyle = '#2f8cff'; ctx.fill();
+  }
+}
+
+// ---------- GPS and screen ----------
+
+function startGps() {
+  if (S.watch != null) return;
+  if (!('geolocation' in navigator)) { S.gps.err = 'unavailable'; return; }
+  S.watch = navigator.geolocation.watchPosition((p) => {
+    S.gps = { pos: { lat: p.coords.latitude, lon: p.coords.longitude }, acc: p.coords.accuracy, at: Date.now(), err: null };
+    if (!inPlay()) return;
+    renderPlay();
+    const me = playerPos();
+    if (S.auto && me && (!S.framedAt || distance(me, S.framedAt) > 6)) reframe();
+  }, (e) => {
+    S.gps.err = e.code === 1 ? 'denied' : 'unavailable';
+    if (inPlay()) renderPlay();
+  }, { enableHighAccuracy: true, maximumAge: 1000, timeout: 20000 });
+}
+
+function stopGps() {
+  if (S.watch != null) navigator.geolocation.clearWatch(S.watch);
+  S.watch = null;
+}
+
+async function keepAwake(on) {
+  try {
+    if (on && 'wakeLock' in navigator) S.wake = await navigator.wakeLock.request('screen');
+    else if (!on && S.wake) { await S.wake.release(); S.wake = null; }
+  } catch { /* not allowed right now: the phone's own auto-lock applies */ }
+}
+
+// ---------- editing a hole by hand ----------
+
+function applyEdit(p) {
+  const n = cur();
+  if (!S.shapes) S.shapes = { holes: [], report: null, source: 'manual', at: Date.now() };
+  let h = holeShape(n);
+  if (!h) {
+    h = { n, line: [], tee: null, green: null, hazards: [], fairways: [], teeBoxes: [] };
+    S.shapes.holes.push(h);
+    S.shapes.holes.sort((a, b) => a.n - b.n);
+  }
+  const tool = S.edit.tool;
+  if (tool === 'tee') {
+    h.tee = p;
+    if (h.line.length >= 2) h.line[0] = p;
+  } else if (tool === 'green') {
+    h.green = { center: p, radius: 11, approx: true };
+    if (h.line.length >= 2) h.line[h.line.length - 1] = p;
+  } else {
+    h.hazards.push({ id: 'mine-' + Date.now().toString(36), type: tool, name: defaultName(tool), shape: 'point', pts: [p] });
+  }
+  if (h.line.length < 2 && h.tee && h.green) h.line = [h.tee, h.green.center];
+  S.shapes.edited = true;
+  store.saveShapes(S.course.id, S.shapes);
+  toast(`${tool === 'tee' ? 'Tee' : tool === 'green' ? 'Green' : defaultName(tool)} placed`, 1400);
+  renderPlay();
+}
+
+// ---------- sheets ----------
+
+function openSheet(name, html) {
+  S.sheet = name;
+  const el = $('#sheet');
+  el.innerHTML = html;
+  el.hidden = false;
+  if (S.sheetWas !== name) el.scrollTop = 0;
+  S.sheetWas = name;
+  $('#scrim').hidden = false;
+}
+function closeSheet() {
+  S.sheet = null; S.sheetWas = null; S.fromMark = false;
+  $('#sheet').hidden = true;
+  $('#scrim').hidden = true;
+}
+function refreshSheetOrHome() {
+  if (S.sheet === 'courseMap') sheetCourseMap();
+  if (!$('#home').hidden) renderHome();
+}
+
+const SCORE_NAMES = { '-3': 'albatross', '-2': 'eagle', '-1': 'birdie', 0: 'par', 1: 'bogey', 2: 'double', 3: 'triple' };
+
+function sheetScore() {
+  const n = cur(), par = S.course.par[n - 1], d = S.draft;
+  const lo = Math.max(1, par - 2), hi = par + 3;
+  let strokes = '';
+  for (let v = lo; v <= hi; v++) {
+    strokes += `<button data-act="pick" data-f="strokes" data-v="${v}" aria-pressed="${d.strokes === v}"><span class="num">${v}</span><small>${v === 1 ? 'ace' : SCORE_NAMES[v - par]}</small></button>`;
+  }
+  const more = d.strokes > hi;
+  strokes += `<button data-act="pick" data-f="strokes" data-v="${more ? d.strokes + 1 : hi + 1}" aria-pressed="${more}" aria-label="More strokes"><span class="num">${more ? d.strokes : hi + 1}</span><small>${more ? 'add one' : 'more'}</small></button>`;
+  const putts = [0, 1, 2, 3, 4, 5].map((v) => `<button data-act="pick" data-f="putts" data-v="${v}" aria-pressed="${d.putts === v}"><span class="num">${v}${v === 5 ? '+' : ''}</span></button>`).join('');
+  const fw = par >= 4 ? `<h3>Tee shot</h3><div class="seg">${[['left', 'Missed left'], ['hit', 'Fairway'], ['right', 'Missed right']]
+    .map(([k, l]) => `<button data-act="fairway" data-v="${k}" aria-pressed="${d.fairway === k}">${l}</button>`).join('')}</div>` : '';
+  const lastHole = n === S.course.par.length;
+  openSheet('score', `<h2>Hole ${n} score</h2><p class="sub">Par ${par}</p>
+    <div class="picks">${strokes}</div>
+    <h3>Putts</h3><div class="picks">${putts}</div>
+    ${fw}
+    <div class="stepper"><span>Penalty strokes</span>
+      <button data-act="step" data-d="-1" aria-label="One fewer penalty stroke">${ICON.minus}</button>
+      <span class="num">${d.penalties}</span>
+      <button data-act="step" data-d="1" aria-label="One more penalty stroke">${ICON.plus}</button></div>
+    <button class="btn primary" data-act="saveScore">${lastHole ? 'Save and see the scorecard' : `Save and go to hole ${n + 1}`}</button>
+    <button class="btn" data-act="closeSheet">Cancel</button>`);
+}
+
+function sheetShots() {
+  const n = cur(), r = rec(), h = holeShape(n);
+  const lens = shotLengths(r, h ? greenCenter(h) : null);
+  const sel = S.shotSel;
+  const rows = r.shots.map((s, i) => `<div class="shot" data-act="selShot" data-i="${i}" aria-current="${i === sel}">
+      <span class="n num">${i + 1}</span><span>${esc(s.club || 'No club')}${lens[i].toGreen ? ' <small class="quiet">to the green</small>' : ''}</span>
+      <span class="len num">${lens[i].metres == null ? '' : `${fmt(lens[i].metres)}<small>${unit()}</small>`}</span>
+      <button class="x" data-act="delShot" data-i="${i}" aria-label="Remove shot ${i + 1}">${ICON.close}</button></div>`).join('');
+  const clubs = sel != null && r.shots[sel] ? `<h3>Club for shot ${sel + 1}</h3><div class="clubs">${DEFAULT_CLUBS
+    .map((c) => `<button data-act="club" data-c="${c}" aria-pressed="${r.shots[sel].club === c}">${c}</button>`).join('')}</div>` : '';
+  const title = S.fromMark ? `Shot ${r.shots.length} marked` : `Shots on hole ${n}`;
+  const sub = S.fromMark ? 'Pick the club, or skip. Its distance shows when you mark the next shot.' : 'Each mark is where you hit from. A distance shows once the next shot is marked.';
+  openSheet('shots', `<h2>${title}</h2><p class="sub">${sub}</p>
+    ${clubs}${rows || '<p class="quiet">Nothing marked on this hole yet.</p>'}
+    <div class="gap"></div><button class="btn ${S.fromMark ? '' : 'primary'}" data-act="closeSheet">${S.fromMark ? 'Skip' : 'Done'}</button>`);
+}
+
+function nineTable(round, from) {
+  const c = S.course, tee = teeOf(round.teeId);
+  const idx = Array.from({ length: 9 }, (_, i) => from + i).filter((i) => i < c.par.length);
+  const sum = (a) => a.reduce((x, y) => x + (y ?? 0), 0);
+  const cell = (i) => {
+    const s = round.holes[i].strokes;
+    if (s == null) return '<td></td>';
+    const d = s - c.par[i];
+    return `<td><span class="${d <= -2 ? 'u2' : d === -1 ? 'u1' : d === 1 ? 'o1' : d >= 2 ? 'o2' : ''}">${s}</span></td>`;
+  };
+  const played = idx.filter((i) => round.holes[i].strokes != null);
+  const putted = idx.filter((i) => round.holes[i].putts != null);
+  return `<table class="card9">
+    <tr><th>Hole</th>${idx.map((i) => `<td>${i + 1}</td>`).join('')}<td class="t">${from ? 'In' : 'Out'}</td></tr>
+    <tr class="yd"><th>${unit() === 'm' ? 'Metres' : 'Yards'}</th>${idx.map((i) => `<td>${cardYards(tee.yards[i])}</td>`).join('')}<td class="t">${sum(idx.map((i) => cardYards(tee.yards[i])))}</td></tr>
+    <tr><th>Par</th>${idx.map((i) => `<td>${c.par[i]}</td>`).join('')}<td class="t">${sum(idx.map((i) => c.par[i]))}</td></tr>
+    <tr class="sc"><th>Score</th>${idx.map(cell).join('')}<td class="t"><span>${played.length ? sum(played.map((i) => round.holes[i].strokes)) : ''}</span></td></tr>
+    <tr><th>Putts</th>${idx.map((i) => `<td>${round.holes[i].putts ?? ''}</td>`).join('')}<td class="t">${putted.length ? sum(putted.map((i) => round.holes[i].putts)) : ''}</td></tr>
+  </table>`;
+}
+
+function sheetScorecard(round) {
+  const c = S.course, t = totals(round, c);
+  const live = S.round && round.id === S.round.id && !round.finishedAt && inPlay();
+  const frac = (x) => (x.of ? `${x.hit}/${x.of}` : '–');
+  openSheet('scorecard', `<h2>Scorecard</h2>
+    <p class="sub">${esc(teeOf(round.teeId).name)} tees, ${new Date(round.startedAt).toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' })}</p>
+    <div class="sum">
+      <div><span class="num">${t.played ? t.strokes : '–'}</span><span>${t.played ? `${formatToPar(t.toPar)} thru ${t.played}` : 'Score'}</span></div>
+      <div><span class="num">${t.puttHoles ? t.putts : '–'}</span><span>Putts</span></div>
+      <div><span class="num">${frac(t.fir)}</span><span>Fairways</span></div>
+      <div><span class="num">${frac(t.gir)}</span><span>Greens</span></div>
+    </div>
+    ${nineTable(round, 0)}${nineTable(round, 9)}
+    ${live ? `<button class="btn primary" data-act="closeSheet">Keep playing</button><button class="btn" data-act="finish">Finish round</button>`
+           : `<button class="btn primary" data-act="closeSheet">Close</button><button class="btn danger" data-act="deleteRound" data-id="${esc(round.id)}">Delete round</button>`}`);
+}
+
+function sheetMenu() {
+  openSheet('menu', `<h2>Hole ${cur()}</h2><p class="sub">${esc(S.course.name)}</p>
+    <button class="btn" data-act="scorecard">Scorecard</button>
+    <button class="btn" data-act="shots">Shots on this hole</button>
+    <button class="btn" data-act="editHole">Edit this hole</button>
+    <button class="btn" data-act="courseMap">Course map</button>
+    <button class="btn" data-act="settings">Settings</button>
+    <button class="btn" data-act="leave">Leave round (it stays open)</button>`);
+}
+
+function sheetCourseMap() {
+  openSheet('courseMap', `<h2>Course map</h2>
+    <p class="sub">Hole routes, greens, bunkers, ponds and creeks come from OpenStreetMap, a free map anyone can improve.</p>
+    <p>${esc(shapesDetail())}</p>
+    <button class="btn primary" data-act="download" ${S.busy ? 'disabled' : ''}>${S.busy ? 'Downloading…' : S.shapes ? 'Download again' : 'Download course map'}</button>
+    ${S.shapes ? '<button class="btn" data-act="copyShapes">Copy course map</button>' : ''}
+    <button class="btn" data-act="closeSheet">Close</button>`);
+}
+
+function sheetSettings() {
+  const s = S.settings;
+  const opt = (v, l, curv) => `<option value="${v}" ${v === curv ? 'selected' : ''}>${l}</option>`;
+  openSheet('settings', `<h2>Settings</h2>
+    <label class="field"><span>Distances in</span><select data-set="units">${opt('yd', 'Yards', s.units)}${opt('m', 'Metres', s.units)}</select></label>
+    <label class="field"><span>Aerial photos</span><select data-set="imagery">${opt('best', 'Sharpest available', s.imagery)}${opt('naipca', 'California aerial photos, 60 cm', s.imagery)}${opt('usgs', 'USGS aerial photos, 2 m', s.imagery)}${opt('custom', 'My own tile address', s.imagery)}${opt('none', 'None, shapes only', s.imagery)}</select>
+      <small>Showing now: ${esc(sourceFor(s, S.course).label)}.</small></label>
+    <label class="field"><span>Esri key, for the sharpest photos</span><input type="text" data-set="esriKey" value="${esc(s.esriKey)}" placeholder="Paste your key" autocapitalize="off" autocorrect="off" spellcheck="false">
+      <small>Free at location.arcgis.com. With a key saved, Sharpest available uses Esri's photos, about a foot per pixel.</small></label>
+    ${s.imagery === 'custom' ? `<label class="field"><span>Tile address</span><input type="url" data-set="customTiles" value="${esc(s.customTiles)}" placeholder="https://…/{z}/{x}/{y}.jpg" autocapitalize="off" autocorrect="off">
+      <small>It must contain {z}, {x} and {y}. Only use a source you are allowed to use.</small></label>` : ''}
+    <label class="check"><span>Keep the screen on during a round</span><input type="checkbox" data-set="keepAwake" ${s.keepAwake ? 'checked' : ''}></label>
+    <label class="check"><span>Preview mode<small>Place yourself by hand instead of using GPS, for trying the app at home.</small></span><input type="checkbox" data-set="preview" ${s.preview ? 'checked' : ''}></label>
+    <div class="gap"></div>
+    <button class="btn" data-act="copyRounds">Copy all my rounds</button>
+    <button class="btn primary" data-act="closeSheet">Done</button>`);
+}
+
+function sheetStats() {
+  const stats = clubStats(store.loadRounds());
+  const rows = stats.map((s) => `<div class="row"><span><b>${esc(s.club)}</b><span class="quiet">${s.n} shot${s.n === 1 ? '' : 's'}, longest ${fmt(s.max)}</span></span><span class="num">${fmt(s.avg)}<small>${unit()}</small></span></div>`).join('');
+  openSheet('stats', `<h2>My distances</h2><p class="sub">Your average with each club, from the shots you mark.</p>
+    ${rows || '<p class="quiet">Mark shots and pick a club during a round. Your averages build up here.</p>'}
+    <div class="gap"></div><button class="btn primary" data-act="closeSheet">Done</button>`);
+}
+
+function sheetEditList() {
+  const h = holeShape(cur());
+  const rows = (h?.hazards || []).map((z) => `<div class="row"><b>${esc(z.name)}</b><button class="link" data-act="delHazard" data-id="${esc(z.id)}">Remove</button></div>`).join('');
+  openSheet('editList', `<h2>Hazards on hole ${cur()}</h2>${rows || '<p class="quiet">None on this hole.</p>'}<div class="gap"></div><button class="btn primary" data-act="closeSheet">Done</button>`);
+}
+
+async function copyText(text, okMsg) {
+  try { await navigator.clipboard.writeText(text); toast(okMsg); }
+  catch { toast('This phone did not allow copying'); }
+}
+
+// ---------- actions ----------
+
+const A = {
+  closeSheet,
+  pickTee: (d) => { S.settings.tee[S.course.id] = d.id; store.saveSettings(S.settings); renderHome(); },
+  start: async (d, el) => {
+    const open = openRound();
+    if (open && !sure('start', el, 'Tap again to end the round in progress')) return;
+    if (!S.shapes && !(await downloadShapes())) { /* still playable: holes can be placed by hand */ }
+    if (open) { open.finishedAt = Date.now(); store.saveRound(open); }
+    const r = newRound(S.course, teeOf(S.settings.tee[S.course.id]).id);
+    store.saveRound(r);
+    enterPlay(r);
+  },
+  resume: () => { const r = openRound(); if (r) enterPlay(r); },
+  viewRound: (d) => { const r = store.loadRounds().find((x) => x.id === d.id); if (r) sheetScorecard(r); },
+  deleteRound: (d, el) => {
+    if (!sure('del' + d.id, el, 'Tap again to delete it for good')) return;
+    store.deleteRound(d.id); closeSheet(); renderHome(); toast('Round deleted');
+  },
+  courseMap: sheetCourseMap,
+  download: (d, el) => {
+    if (S.shapes?.edited && !sure('download', el, 'Tap again: this replaces your edits')) return;
+    downloadShapes();
+  },
+  copyShapes: () => copyText(JSON.stringify(S.shapes), 'Course map copied'),
+  copyRounds: () => copyText(JSON.stringify(store.loadRounds()), 'Rounds copied'),
+  stats: sheetStats,
+  settings: sheetSettings,
+  menu: sheetMenu,
+  leave: showHome,
+  prev: () => goHole(cur() - 1),
+  next: () => goHole(cur() + 1),
+  recenter: () => { S.auto = true; renderPlay(); reframe(); },
+  placeMe: () => { S.placing = !S.placing; renderPlay(); },
+  clearMeasure: () => { S.measure = null; renderPlay(); },
+  layer: () => {
+    const i = LAYER_ORDER.indexOf(S.settings.layer in OVERLAYS ? S.settings.layer : 'off');
+    S.settings.layer = LAYER_ORDER[(i + 1) % LAYER_ORDER.length];
+    store.saveSettings(S.settings);
+    S.map.setOverlay(OVERLAYS[S.settings.layer] || null);
+    renderPlay();
+  },
+  mark: () => {
+    const me = playerPos();
+    if (!me) return toast(canPlace() ? 'No position yet. Tap Place me, or wait for GPS.' : 'Waiting for GPS');
+    const r = rec();
+    r.shots.push({ lat: me.lat, lon: me.lon, at: Date.now(), club: null, acc: gpsUsable() && !S.settings.preview ? Math.round(S.gps.acc) : null });
+    store.saveRound(S.round);
+    S.shotSel = r.shots.length - 1;
+    S.fromMark = true;
+    renderPlay();
+    sheetShots();
+  },
+  shots: () => { S.fromMark = false; S.shotSel = rec().shots.length ? rec().shots.length - 1 : null; sheetShots(); },
+  selShot: (d) => { S.shotSel = +d.i; sheetShots(); },
+  delShot: (d) => {
+    rec().shots.splice(+d.i, 1);
+    S.shotSel = rec().shots.length ? Math.min(S.shotSel ?? 0, rec().shots.length - 1) : null;
+    S.fromMark = false;
+    store.saveRound(S.round); renderPlay(); sheetShots();
+  },
+  club: (d) => {
+    const s = rec().shots[S.shotSel];
+    if (!s) return;
+    s.club = s.club === d.c ? null : d.c;
+    store.saveRound(S.round);
+    if (S.fromMark && s.club) { const n = S.shotSel + 1; closeSheet(); toast(`Shot ${n} marked, ${s.club}`, 1500); } // one tap and back to the hole
+    else sheetShots();
+  },
+  score: () => {
+    const r = rec(), par = S.course.par[cur() - 1];
+    S.draft = { strokes: r.strokes ?? par, putts: r.putts ?? 2, penalties: r.penalties || 0, fairway: r.fairway };
+    sheetScore();
+  },
+  pick: (d) => { S.draft[d.f] = +d.v; sheetScore(); },
+  step: (d) => { S.draft.penalties = Math.max(0, Math.min(9, S.draft.penalties + +d.d)); sheetScore(); },
+  fairway: (d) => { S.draft.fairway = S.draft.fairway === d.v ? null : d.v; sheetScore(); },
+  saveScore: () => {
+    const d = S.draft;
+    d.putts = Math.min(d.putts, Math.max(0, d.strokes - 1)); // you cannot putt more often than you hit it
+    Object.assign(rec(), d);
+    store.saveRound(S.round);
+    const n = cur();
+    closeSheet();
+    if (n < S.course.par.length) goHole(n + 1);
+    else { renderPlay(); sheetScorecard(S.round); }
+  },
+  scorecard: () => sheetScorecard(S.round),
+  finish: () => { S.round.finishedAt = Date.now(); store.saveRound(S.round); showHome(); toast('Round saved'); },
+  editHole: () => { S.edit = { tool: null }; S.placing = false; S.measure = null; closeSheet(); renderPlay(); },
+  editTool: (d) => { S.edit.tool = S.edit.tool === d.tool ? null : d.tool; renderPlay(); },
+  editList: sheetEditList,
+  editDone: () => { S.edit = null; S.auto = true; renderPlay(); reframe(); },
+  delHazard: (d) => {
+    const h = holeShape(cur());
+    if (!h) return;
+    h.hazards = h.hazards.filter((z) => z.id !== d.id);
+    S.shapes.edited = true;
+    store.saveShapes(S.course.id, S.shapes);
+    renderPlay(); sheetEditList();
+  },
+};
+
+document.addEventListener('click', (e) => {
+  const el = e.target.closest('[data-act]');
+  if (el) A[el.dataset.act]?.(el.dataset, el);
+});
+
+document.addEventListener('change', (e) => {
+  const k = e.target.dataset?.set;
+  if (!k) return;
+  S.settings[k] = e.target.type === 'checkbox' ? e.target.checked : e.target.value.trim();
+  store.saveSettings(S.settings);
+  if (k === 'imagery' || k === 'customTiles' || k === 'esriKey') S.map?.setSource(sourceFor(S.settings, S.course));
+  if (k === 'keepAwake' && inPlay()) keepAwake(S.settings.keepAwake);
+  if (k === 'preview') S.auto = true;
+  if (k === 'imagery' || k === 'units' || k === 'esriKey') sheetSettings();
+  if (inPlay()) { renderPlay(); if (k === 'preview') reframe(); } else renderHome();
+});
+
+window.addEventListener('resize', () => { if (inPlay()) { S.map?.resize(); if (S.auto) reframe(); } });
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && inPlay()) { keepAwake(S.settings.keepAwake); renderPlay(); }
+});
+
+(async function init() {
+  await loadCourses();
+  renderHome();
+  if ('serviceWorker' in navigator && location.protocol === 'https:') {
+    navigator.serviceWorker.register('sw.js').catch(() => {});
+  }
+})();
