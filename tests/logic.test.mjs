@@ -6,7 +6,8 @@ import * as geo from '../js/geo.js';
 import { greenYardages, hazardsInPlay, frameHole, holeBearing } from '../js/course.js';
 import { parseOverpass, overpassQuery } from '../js/osm.js';
 import { newRound, totals, gir, shotLengths, clubStats, formatToPar } from '../js/score.js';
-import { makeFixture, T1, G1, T2, G2, G3, BRG1, LEN1, LEN2, along1, left1 } from './fixture.mjs';
+import { makeFixture, T1, G1, T2, G2, G3, BRG1, LEN1, LEN2, along1, left1, madeUpGreen } from './fixture.mjs';
+import * as greens from '../js/greens.js';
 import { shellList, shellStamp, stampIn, readFromDisk, checkStamp } from './stamp.mjs';
 import os from 'node:os';
 import path from 'node:path';
@@ -336,6 +337,161 @@ test('hole pictures where the phone does not allow saving: nothing throws, nothi
   assert.equal(pictureUrl(index, PIC), 'courses/x/x.jpg?v=t');
 });
 
+// ---------- green slope maps ----------
+
+const greensFile = () => JSON.parse(fs.readFileSync(new URL('../courses/redwood-canyon.greens.json', import.meta.url)));
+
+test('green slopes file: 18 greens, each on its own hole, each with a full grid of values', () => {
+  const dir = new URL('../courses/', import.meta.url);
+  const data = greensFile();
+  const index = JSON.parse(fs.readFileSync(new URL('redwood-canyon.holemaps.json', dir)));
+  assert.deepEqual(data.greens.map((g) => g.n), Array.from({ length: 18 }, (_, i) => i + 1));
+  assert.deepEqual(data.edges, greens.EDGES, 'the file and the app agree where one colour step ends and the next begins');
+  assert.equal(data.cell, 1);
+  for (const g of data.greens) {
+    for (const k of ['z', 'sx', 'sy']) {
+      assert.equal(g[k].length, g.cols * g.rows, `hole ${g.n}: ${k} fills the grid`);
+      assert.ok(g[k].every(Number.isInteger), `hole ${g.n}: ${k} is whole numbers`);
+    }
+    const pic = index.holes.find((h) => h.n === g.n);
+    assert.ok(inPicture(pic, { lat: g.lat, lon: g.lon }, 10), `green ${g.n} lies on hole ${g.n}'s picture`);
+    near(geo.angleDiff(g.up, pic.up), 0, 0.2, `green ${g.n} is drawn the same way up as its hole`);
+    assert.ok(g.ring.length >= 16 && g.ring.length % 2 === 0, `hole ${g.n}: an outline`);
+    for (let i = 0; i < g.ring.length; i += 2) {
+      const x = g.ring[i], y = g.ring[i + 1];
+      // smoothing reads two cells either side of a spot, so the grid must reach well past the outline
+      assert.ok(x - g.x0 >= 3 && g.x0 + g.cols - 1 - x >= 3 && g.y0 - y >= 3 && y - (g.y0 - g.rows + 1) >= 3, `hole ${g.n}: values reach 3 m past the outline`);
+      const here = greens.at(g, x, y);
+      assert.ok(here.pct < 40 && Math.abs(here.z) < 4, `hole ${g.n}: sane values at the edge (${here.pct.toFixed(1)}%, ${here.z.toFixed(2)} m)`);
+    }
+    assert.ok(g.fall > 0.2 && g.fall < 2.5, `hole ${g.n}: falls ${g.fall} m`);
+    assert.match(greens.words(g, 'yd'), /^High [a-z ]+, low [a-z ]+: \d\.\d ft of fall\.$/);
+  }
+  assert.ok(fs.statSync(new URL('redwood-canyon.greens.json', dir)).size < 300e3);
+  const card = JSON.parse(fs.readFileSync(new URL('redwood-canyon.scorecard.json', dir)));
+  assert.equal(card.greens, 'redwood-canyon.greens.json');
+  assert.equal(greens.greenFor(data, 9).n, 9);
+  assert.equal(greens.greenFor(data, 19), null);
+  assert.equal(greens.greenFor(null, 1), null);
+});
+
+test('green slopes: the app reads the file the way the survey sums meant it, at 655 spots worked out in full detail', () => {
+  // tests/greens.probes.json is written by green_slopes.py from its 25 cm surface; the app only has one value a metre
+  const spots = JSON.parse(fs.readFileSync(new URL('./greens.probes.json', import.meta.url)));
+  const data = greensFile();
+  // The file keeps slopes to a tenth of a per cent, so on ground that barely slopes the direction is the least exact.
+  let count = 0, worstSlope = 0, worstTurn = 0, worstTurnSteeper = 0, worstZ = 0;
+  const each = (pct, down) => [pct * Math.sin(down * Math.PI / 180), pct * Math.cos(down * Math.PI / 180)];
+  for (const { n, spots: list } of spots) {
+    const g = greens.greenFor(data, n);
+    for (const s of list) {
+      const here = greens.at(g, s.x, s.y), a = each(here.pct, here.down), b = each(s.pct, s.down);
+      count++;
+      worstSlope = Math.max(worstSlope, Math.hypot(a[0] - b[0], a[1] - b[1]));
+      worstZ = Math.max(worstZ, Math.abs(here.z - s.z));
+      if (s.pct >= 1) worstTurn = Math.max(worstTurn, Math.abs(geo.angleDiff(here.down, s.down)));
+      if (s.pct >= 2) worstTurnSteeper = Math.max(worstTurnSteeper, Math.abs(geo.angleDiff(here.down, s.down)));
+      assert.ok(greens.inside(g, s.x, s.y), `hole ${n}: the spot ${s.x}, ${s.y} is on the green`);
+    }
+  }
+  assert.equal(count, 655);
+  assert.ok(worstSlope <= 0.08, `the slope, each way, agrees within 0.08 of a per cent everywhere (worst ${worstSlope.toFixed(3)})`);
+  assert.ok(worstTurn <= 3, `the way a ball rolls agrees within 3 degrees wherever it slopes 1% or more (worst ${worstTurn.toFixed(2)})`);
+  assert.ok(worstTurnSteeper <= 1.5, `and within 1.5 degrees wherever it slopes 2% or more (worst ${worstTurnSteeper.toFixed(2)})`);
+  assert.ok(worstZ <= 0.002, `height agrees within 2 mm (worst ${(worstZ * 1000).toFixed(1)} mm)`);
+});
+
+test('green slopes: on a made-up green that rises to the east, height, steepness and the way a ball rolls are right at any spot', () => {
+  const g = madeUpGreen({ z: (x) => 0.025 * (x + 10), sx: () => 0.025 });
+  for (const [x, y] of [[0, 0], [1.3, -2.7], [-5.5, 4.25], [6.9, 0.1]]) {
+    const here = greens.at(g, x, y);
+    near(here.z, 0.025 * (x + 10), 1e-9, 'height');
+    near(here.sx, 0.025, 1e-9); near(here.sy, 0, 1e-9);
+    near(here.pct, 2.5, 1e-9, 'steepness');
+    near(here.down, 270, 1e-6, 'a ball rolls west');
+  }
+  near(greens.at(madeUpGreen({ sy: () => -0.03 }), 2, 2).down, 0, 1e-6, 'ground that falls to the north: a ball rolls north');
+  near(greens.at(madeUpGreen({ sx: () => 0.01, sy: () => 0.01 }), 2, 2).down, 225, 1e-6, 'rising east and north: a ball rolls south-west');
+  // a grid is rows from the north: a green that is high in the north must read high in the north
+  const tilted = madeUpGreen({ z: (x, y) => 0.01 * (y + 10) });
+  assert.ok(greens.at(tilted, 0, 5).z > greens.at(tilted, 0, -5).z + 0.09);
+  assert.deepEqual([0, 0.99, 1, 1.99, 2, 3.5, 5.99, 6, 15].map(greens.slopeStep), [0, 0, 1, 1, 2, 3, 4, 5, 5]);
+  assert.equal(greens.COLOURS.length, 6); assert.equal(greens.STEPS.length, 6);
+  assert.equal(greens.inside(g, 0, 7.9), true); assert.equal(greens.inside(g, 0, 8.1), false); assert.equal(greens.inside(g, -5.6, 5.6), true); assert.equal(greens.inside(g, -5.8, 5.8), false);
+});
+
+test('green slopes: arrows stand 3 m apart as the hole is played, clear of the edge, point downhill, and are longer where it is steeper', () => {
+  const g = madeUpGreen({ up: 30, sx: () => 0.025 });
+  const list = greens.arrows(g);
+  assert.equal(list.length, 16);
+  const a = 30 * Math.PI / 180;
+  for (const w of list) {
+    const u = w.x * Math.sin(a) + w.y * Math.cos(a), v = w.x * Math.cos(a) - w.y * Math.sin(a);   // up the hole, and to the right
+    for (const k of [u, v]) near(Math.abs((k / 1.5) % 2), 1, 1e-6, 'the middle of the green sits in the gap between four arrows');
+    assert.ok(Math.hypot(w.x, w.y) <= 8 - 0.9, 'an arrow keeps 0.9 m clear of the edge');
+    near(w.dx, -1, 1e-9); near(w.dy, 0, 1e-9);          // west: downhill
+    near(w.len, 0.9 + 0.33 * 2.5, 1e-9);
+    assert.equal(w.step, 2); assert.equal(w.light, false);
+  }
+  const steep = greens.arrows(madeUpGreen({ sy: () => 0.08 }));
+  assert.ok(steep.length > 0 && steep.every((w) => w.len === 2.3 && w.light === true && w.step === 5 && Math.abs(w.dy + 1) < 1e-9), 'on steep ground: longest, pale, pointing south');
+  assert.deepEqual(greens.arrows(madeUpGreen({ sx: () => 0.004 })), [], 'no arrows where it is as good as flat');
+});
+
+test('green slopes: an arrow is drawn with its head at the downhill end', () => {
+  const s = greens.arrowShape({ x: 0, y: 0, dx: -1, dy: 0, len: 2 });
+  near(s.shaft[0][0], 1, 1e-9); near(s.shaft[0][1], 0, 1e-9);                  // the tail is uphill, to the east
+  assert.ok(s.shaft[1][0] < 0 && s.shaft[1][0] > -1, 'the shaft stops inside the head');
+  near(s.head[0][0], -1, 1e-9); near(s.head[0][1], 0, 1e-9);                   // the point is downhill, to the west
+  for (const q of s.head.slice(1)) { near(q[0], -1 + 0.62, 1e-9); near(Math.abs(q[1]), 0.31, 1e-9); }
+  assert.ok(s.width > 0.1 && s.width < 0.25);
+});
+
+test('green slopes: the painted colours sit where the ground is, north at the top, with a faint line every 10 cm of height', () => {
+  const hex = (d, i) => '#' + [d[i], d[i + 1], d[i + 2]].map((v) => v.toString(16).padStart(2, '0')).join('');
+  const pixel = (art, x, y) => (Math.floor((art.top - y) * art.ppm) * art.w + Math.floor((x - art.left) * art.ppm)) * 4;
+  // four quarters, each a different steepness: NE 8%, NW 3.5%, SW 1.5%, SE 0.4%
+  const quarters = madeUpGreen({ sx: (x, y) => (y > 0 ? (x > 0 ? 0.08 : 0.035) : (x > 0 ? 0.004 : 0.015)) });
+  const art = greens.paint(quarters, 8);
+  assert.equal(art.data.length, art.w * art.h * 4);
+  assert.ok(art.left <= -8 && art.left + art.w / art.ppm >= 8 && art.top >= 8 && art.top - art.h / art.ppm <= -8, 'the painting covers the whole green');
+  assert.equal(hex(art.data, pixel(art, 4, 4)), greens.COLOURS[5]);
+  assert.equal(hex(art.data, pixel(art, -4, 4)), greens.COLOURS[3]);
+  assert.equal(hex(art.data, pixel(art, -4, -4)), greens.COLOURS[1]);
+  assert.equal(hex(art.data, pixel(art, 4, -4)), greens.COLOURS[0]);
+  assert.equal(art.data[pixel(art, 4, 4) + 3], 255);
+  // rising 2.5% to the east from 0 at x = -10: the ground is 10, 20, 30 cm up at x = -6, -2, 2
+  const lined = greens.paint(madeUpGreen({ z: (x) => 0.025 * (x + 10), sx: () => 0.025 }), 8);
+  assert.equal(hex(lined.data, pixel(lined, 0.06, 0)), greens.COLOURS[2], 'plain colour between the lines');
+  for (const x of [-6, -2, 2]) {
+    const i = pixel(lined, x + 0.06, 0.06);
+    assert.ok(lined.data[i] < 220 - 25 && lined.data[i] > 120, `a faint darker line where the ground is ${Math.round(2.5 * (x + 10))} cm up (red ${lined.data[i]} against 220)`);
+  }
+});
+
+test('green slopes: how much ground the Green view has to show, measured the way the hole is played', () => {
+  const oval = [];
+  for (let i = 0; i < 72; i++) oval.push(6 * Math.sin(i * Math.PI / 36), 10 * Math.cos(i * Math.PI / 36));   // 12 m east to west, 20 m north to south
+  const north = greens.frame(madeUpGreen({ ring: oval, up: 0 }));
+  near(north.deep, 20, 0.05); near(north.wide, 12, 0.05); near(north.x, 0, 0.01); near(north.y, 0, 0.01);
+  const east = greens.frame(madeUpGreen({ ring: oval, up: 90 }));
+  near(east.deep, 12, 0.05); near(east.wide, 20, 0.05);
+  const off = [];
+  for (let i = 0; i < 72; i++) off.push(2 + 5 * Math.sin(i * Math.PI / 36), -1 + 5 * Math.cos(i * Math.PI / 36));
+  const f = greens.frame(madeUpGreen({ ring: off, up: 30 }));
+  near(f.x, 2, 0.05); near(f.y, -1, 0.05); near(f.deep, 10, 0.05); near(f.wide, 10, 0.05);
+  const centre = greens.place(madeUpGreen({ at: G1 }), 30, 40);
+  near(geo.distance(G1, centre), 50, 0.01); near(geo.bearing(G1, centre), Math.atan2(30, 40) * 180 / Math.PI, 0.01);
+});
+
+test('green slopes: the green in plain words, in feet or in centimetres', () => {
+  const g = madeUpGreen({ high: 'back left', low: 'front right', fall: 0.75, most: 2 });
+  assert.equal(greens.words(g, 'yd'), 'High back left, low front right: 2.5 ft of fall.');
+  assert.equal(greens.words(g, 'm'), 'High back left, low front right: 75 cm of fall.');
+  assert.equal(greens.mostly(g), 'Mostly 2 to 3% slope.');
+  assert.equal(greens.mostly(madeUpGreen({ most: 5 })), 'Mostly over 6% slope.');
+});
+
 // ---------- the app's own files, kept on the phone as one set ----------
 
 test('offline set: the stamp in sw.js matches the files, so phones are told when any of them changes', () => {
@@ -347,7 +503,7 @@ test('offline set: every file the app is made of is in it, and every file in it 
   const root = new URL('../', import.meta.url);
   const list = shellList(fs.readFileSync(new URL('sw.js', root), 'utf8'));
   const inFolder = (dir, end) => fs.readdirSync(new URL(dir + '/', root)).filter((f) => f.endsWith(end)).map((f) => `${dir}/${f}`);
-  const needed = ['./', 'index.html', 'manifest.webmanifest', ...inFolder('js', '.js'), ...inFolder('css', '.css'), ...inFolder('fonts', '.woff'), ...inFolder('courses', '.scorecard.json')];
+  const needed = ['./', 'index.html', 'manifest.webmanifest', ...inFolder('js', '.js'), ...inFolder('css', '.css'), ...inFolder('fonts', '.woff'), ...inFolder('courses', '.scorecard.json'), ...inFolder('courses', '.greens.json')];
   for (const f of needed) assert.ok(list.includes(f), `${f} is missing from the SHELL list in sw.js, so it would not be there with no signal`);
   for (const f of list) assert.ok(fs.existsSync(new URL(f === './' ? 'index.html' : f, root)), `${f} is listed in sw.js but does not exist`);
   // the list of hole pictures is looked after by the page itself (js/holemaps.js), not kept in this set

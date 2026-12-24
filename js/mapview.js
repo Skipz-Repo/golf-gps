@@ -63,10 +63,12 @@ export class MapView {
   }
 
   // Show `span` metres of ground between the top and bottom panels, looking
-  // along `bearing`, with `center` in the middle of the free area.
-  fit({ center, bearing, span }, pad = { top: 0, bottom: 0 }) {
+  // along `bearing`, with `center` in the middle of the free area. `span` is
+  // given `fill` of that height and is never taken as less than `least`
+  // metres; `wide`, if given, is a width in metres that must fit across too.
+  fit({ center, bearing, span, wide = 0, fill = 0.74, least = 30 }, pad = { top: 0, bottom: 0 }) {
     const usable = Math.max(120, this.h - pad.top - pad.bottom);
-    const mpp = Math.max(span, 30) / (usable * 0.74);
+    const mpp = Math.max(Math.max(span, least) / (usable * fill), wide / (this.w * 0.9));
     const zoom = Math.log2((156543.03392804097 * Math.cos(center.lat * RAD)) / mpp);
     this.setView({ center, zoom, bearing });
     const targetY = pad.top + usable / 2;

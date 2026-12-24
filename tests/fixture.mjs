@@ -88,3 +88,18 @@ export function makeFixture() {
 
   return { version: 0.6, elements };
 }
+
+// A made-up green for the slope-map checks, in the same form as courses/*.greens.json: a grid of
+// values one metre apart around `at`, filled from formulas of x (metres east) and y (metres north).
+// z is in metres; sx and sy are how fast the ground rises going east and going north (0.02 = 2%).
+// Its outline is a circle unless `ring` gives another, as [x, y, x, y, ...].
+export function madeUpGreen({ n = 1, at = G1, half = 10, radius = 8, up = 0, z = () => 0, sx = () => 0, sy = () => 0, ring = null, ...words } = {}) {
+  const cols = 2 * half + 1;
+  const g = { n, lat: at.lat, lon: at.lon, up, cols, rows: cols, x0: -half, y0: half, high: 'back left', low: 'front right', fall: 0.75, typical: 2.5, most: 2, ...words, ring: ring || [], z: [], sx: [], sy: [] };
+  for (let r = 0; r < cols; r++) for (let c = 0; c < cols; c++) {
+    const x = c - half, y = half - r;
+    g.z.push(Math.round(z(x, y) * 1000)); g.sx.push(Math.round(sx(x, y) * 1000)); g.sy.push(Math.round(sy(x, y) * 1000));
+  }
+  if (!ring) for (let i = 0; i < 72; i++) g.ring.push(+(radius * Math.sin(i * Math.PI / 36)).toFixed(3), +(radius * Math.cos(i * Math.PI / 36)).toFixed(3));
+  return g;
+}

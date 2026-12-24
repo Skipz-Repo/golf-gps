@@ -1,7 +1,8 @@
 # Golf GPS
 
 A personal golf GPS web app: live yardages to the front, center and back of the
-green, hazard distances, tap-to-measure, shot tracking and scoring. Built to be
+green, hazard distances, tap-to-measure, a slope map of each green, shot
+tracking and scoring. Built to be
 added to an iPhone home screen. First course: Redwood Canyon Golf Course,
 Castro Valley, CA.
 
@@ -61,7 +62,7 @@ Settings, then Preview mode. Tap "Place me", then tap the map to stand anywhere.
 
 ## Tests
 
-    node --test tests/logic.test.mjs   # yardage, import and scoring maths
+    node --test tests/logic.test.mjs   # yardage, import, scoring and green-slope maths
     node tests/browser.check.mjs       # the real app in headless Chrome
 
 The browser check needs Playwright, sharp and Google Chrome. It uses a mocked
@@ -110,11 +111,36 @@ were broken on purpose sixteen ways, one at a time (network first again, a
 half-published version accepted, hole pictures cleared, a reload in the middle
 of a round, and so on), and the tests caught each one.
 
+That version of `sw.js` was then checked on the live https address on
+2026-12-24, after it was published: a test browser holding the version before
+it moved to the new one 3.4 seconds after opening and kept its 18 pictures;
+with every request held 6 seconds the home screen was up in 0.3 seconds; with
+the network cut the app opened and all 18 holes showed their picture.
+
+The Green view, checked on 2026-12-24. The sums that make the slope file
+return a known slope exactly on a made-up green, right to its edge. The app's
+smoothing between the file's one-metre values agrees with the fine surface at
+655 spots on the 18 greens (slope within 0.08 of a per cent, the way a ball
+rolls within 3 degrees wherever it slopes 1% or more, height within 2 mm). In
+desktop Chrome at iPhone size, this folder's copy, with the network cut: all
+18 greens by eye. Standing 90 m short of each green as the slope file has it,
+the app says 98 or 99 yards on all 18, so the slope maps sit on the mapped
+greens. An independent review worked the slopes out again from the raw height
+files with none of this code: the downhill direction agreed within 10 degrees
+on all 18 greens and no arrow pointed uphill. The new code was broken on
+purpose fourteen ways, one at a time
+(slope map mirrored, turned, the view not turned to the hole, arrows all one
+colour, the fairway tint laid over the colours, the slope file not kept on the
+phone, and so on), and the tests caught each one.
+
 Not yet checked: the course map download against the real Redwood Canyon data
 in OpenStreetMap; real GPS on the course; anything on a real iPhone, including
 whether Safari keeps the saved hole pictures and the app's own files, and how
 sharp the pictures look there; the app opened from the home-screen icon, which
-keeps its own storage; the present `sw.js` on the live https address.
+keeps its own storage. The slope maps have not been compared with the greens
+on the course; the flag on the map is the middle of the mapped green, not
+where the hole is cut that day; and this version (with the Green view) has not
+been tried on the live https address.
 
 ## Layout
 
@@ -124,8 +150,11 @@ keeps its own storage; the present `sw.js` on the live https address.
 - `js/mapview.js`, `js/tiles.js`: the canvas map and where its photos come from
 - `js/holemaps.js`: the drawn hole pictures: where each sits on the ground, and
   saving them on the phone
+- `js/greens.js`: the green slope maps: reading the slope file, smoothing
+  between its values, the colour steps, the arrows and the painting
 - `courses/`: scorecard data, one file per course; `<course>.holemaps.json` and
-  `<course>/holes/` are that course's hole pictures
+  `<course>/holes/` are that course's hole pictures; `<course>.greens.json` is
+  its green slopes
 - `fonts/`: the two bundled typefaces and their licences
 - `sw.js`: keeps the app's own files on the phone and answers from there;
   `tests/stamp.mjs` writes its stamp (see "Publishing a change")
@@ -157,10 +186,29 @@ Course shapes are © OpenStreetMap contributors (ODbL).
 2. Terrain from the USGS 3DEP laser survey, blended over the photo: shading, or
    slope colours. The Terrain button on the hole screen switches between them.
 3. Drawn outlines, yardage tags, the flag and the GPS dot.
+4. The Green view. The Green button on the hole screen (shown when the course
+   has a slope file with that hole in it) closes the map in on the green,
+   turned the way the hole is played, and draws its slope map: six colour
+   steps from ivory to oxblood (under 1, 1 to 2, 2 to 3, 3 to 4, 4 to 6 and
+   over 6 per cent), an arrow every 3 m pointing downhill, longer where
+   steeper, and a faint line every 10 cm of height. The bottom panel shows the
+   key and a line such as "High back, low front: 1.7 ft of fall." Tap Green
+   again, or change hole, to go back. The pale disc that shows how sure the
+   GPS is becomes a ring there, so it does not tint the colours under it. The
+   green is turned to the straight line from tee to green, which on a dogleg
+   is not quite the line in from the fairway. `courses/<course>.greens.json` holds,
+   for each green, its outline and a value every metre: height in millimetres
+   and the slope going east and going north in tenths of a per cent. It is one
+   of the app's own files, so `sw.js` keeps it on the phone and the Green view
+   needs no signal. The file is made outside this repository
+   (`green_slopes.py` in the folder above) from the USGS 3DEP laser survey: a
+   small tilted plane is fitted to the heights within about 2 m of each point,
+   using only heights inside the mapped green. A slope map shows how the
+   ground lies; it cannot know how fast the green is that day.
 
 Each real source was looked at over Redwood Canyon on 2026-12-23. The blended
 result and the keyed Esri address have not been tried on a phone yet.
 
 Photo credits: USDA NAIP via California Department of Fish and Wildlife; USDA,
-USGS The National Map; Esri and its imagery partners when a key is used. Fonts: Cardo and Montserrat, both under the SIL Open
+USGS The National Map (photos, terrain and the green slopes); Esri and its imagery partners when a key is used. Fonts: Cardo and Montserrat, both under the SIL Open
 Font License (see `fonts/`).

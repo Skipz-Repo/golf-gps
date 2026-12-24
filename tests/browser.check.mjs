@@ -8,8 +8,10 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
-import { makeFixture, along1, right1, PIC1, PIC2, PIC4, PIC4_MARK, PIC_BASE, MARKS, markPoint, OUT_POND } from './fixture.mjs';
+import { makeFixture, along1, right1, PIC1, PIC2, PIC4, PIC4_MARK, PIC_BASE, MARKS, markPoint, OUT_POND, G1, BRG1, madeUpGreen } from './fixture.mjs';
+import { COLOURS, INK, IVORY } from '../js/greens.js';
 import { toPicture } from '../js/holemaps.js';
+import { destination } from '../js/geo.js';
 import { shellList, shellStamp, stampIn, readFromDisk } from './stamp.mjs';
 import { execFile } from 'node:child_process';
 
@@ -136,6 +138,25 @@ await page.route('**/courses/redwood-canyon.holemaps.json', async (route) => {
     body: JSON.stringify({ version: 't1', folder: 'test/holes/', credit: CREDIT, covers: ['naipca', 'shade', 'slope'], holes: [PIC1, PIC2, PIC4] }),
   }).catch(() => {}); // the page may have gone by the time a slow reply is ready
 });
+// A made-up slope map for hole 1's green (round, 12 m across the middle to the edge, as mapped). Its ground
+// rises gently to the east, except the north-east quarter, which climbs steeply to the north. The file says
+// the hole is played looking west-north-west, 60 degrees off hole 1's real line, so a slope map laid the
+// wrong way round, or turned the wrong way, lands in the wrong place on the screen. Hole 2 has no slope map.
+const GREEN_UP = 290;
+const GREEN1 = madeUpGreen({ n: 1, at: G1, half: 16, radius: 12, up: GREEN_UP, high: 'back', low: 'front', fall: 0.5, most: 0,
+  sx: (x, y) => (x > 0 && y > 0 ? 0 : 0.008), sy: (x, y) => (x > 0 && y > 0 ? 0.08 : 0) });
+// Hole 3 (which has no green on the course map at all) gets one nearly three times as wide as it is deep,
+// as played: 34 m across, 12 m front to back, and steep all over so that it is one colour. It lies half
+// under hole 1's fairway, and just short of the creek, whose yardage tag for a golfer standing beyond it
+// sits 8 m from the middle of this green.
+const WIDE = { across: 34, deep: 12, up: 350, at: right1(222, 10) };
+const wideRing = [];
+for (let i = 0; i < 72; i++) {
+  const t = i * Math.PI / 36, a = WIDE.across / 2 * Math.cos(t), b = WIDE.deep / 2 * Math.sin(t), R = (WIDE.up + 90) * Math.PI / 180, U = WIDE.up * Math.PI / 180;
+  wideRing.push(+(a * Math.sin(R) + b * Math.sin(U)).toFixed(3), +(a * Math.cos(R) + b * Math.cos(U)).toFixed(3));
+}
+const GREEN3 = madeUpGreen({ n: 3, at: WIDE.at, half: 20, up: WIDE.up, ring: wideRing, sy: () => 0.08, most: 5 });
+await page.route('**/courses/redwood-canyon.greens.json', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ cell: 1, edges: [1, 2, 3, 4, 6], credit: 'Green slopes: made up for the tests', greens: [GREEN1, GREEN3] }) }));
 await page.route('**/courses/test/holes/hole-01.png*', (route) => { pictureRequests++; route.fulfill({ status: 200, contentType: 'image/png', body: pic1Png }); });
 await page.route('**/courses/test/holes/hole-02.png*', (route) => route.fulfill({ status: 200, contentType: 'text/html', body: '<!doctype html><title>Golf GPS</title>' }));
 await page.route('**/courses/test/holes/hole-04.png*', (route) => route.fulfill({ status: 200, contentType: 'image/png', body: pic4Png }));
@@ -181,6 +202,33 @@ function ringShare(png, centre, radius, hex, from = 0, to = 360) { // how much o
   }
   return hit / all;
 }
+// A colour of the slope map as it shows on screen: laid over what is beneath it, 92 parts in 100.
+const over = (hex, base = PIC_BASE) => '#' + rgb(hex).map((v, i) => Math.round(0.92 * v + 0.08 * rgb(base)[i]).toString(16).padStart(2, '0')).join('');
+// Everything in any of these colours between two heights of a screenshot: how much, its middle, and the box round it.
+// A row or column with fewer than `least` such pixels is not counted into the box (a stray pixel where two lines cross).
+function patch(png, hexes, top, bottom, tol = 9, least = 1) {
+  const wants = hexes.map(rgb), { data, info } = png;
+  const cols = new Uint32Array(info.width), rows = new Uint32Array(info.height);
+  let n = 0, sx = 0, sy = 0;
+  for (let y = Math.max(0, Math.ceil(top)); y < Math.min(bottom, info.height); y++) for (let x = 0; x < info.width; x++) {
+    const i = (y * info.width + x) * info.channels;
+    if (!wants.some((w) => Math.abs(data[i] - w[0]) <= tol && Math.abs(data[i + 1] - w[1]) <= tol && Math.abs(data[i + 2] - w[2]) <= tol)) continue;
+    n++; sx += x; sy += y; cols[x]++; rows[y]++;
+  }
+  const first = (a) => a.findIndex((v) => v >= least), last = (a) => a.findLastIndex((v) => v >= least);
+  return { n, x: sx / n, y: sy / n, x0: first(cols), x1: last(cols), y0: first(rows), y1: last(rows) };
+}
+// How many pixels within `radius` of a spot are in this colour.
+function countAround(png, hex, c, radius, tol = 24) {
+  const want = rgb(hex);
+  let n = 0;
+  for (let y = Math.round(c.y - radius); y <= c.y + radius; y++) for (let x = Math.round(c.x - radius); x <= c.x + radius; x++) {
+    if (Math.hypot(x - c.x, y - c.y) > radius || x < 0 || y < 0 || x >= png.info.width || y >= png.info.height) continue;
+    if (colourAt(png, { x, y }).every((v, i) => Math.abs(v - want[i]) <= tol)) n++;
+  }
+  return n;
+}
+
 async function setHolePictures(on) {
   await page.click('[data-act="menu"]');
   await page.click('#sheet [data-act="settings"]');
@@ -336,6 +384,128 @@ ok('on a hole picture the app does not draw its own bunker and green shapes over
 }
 ok('no photo is fetched for ground the hole picture covers or the panels hide; it still is around a picture');
 
+// ---------- the Green view ----------
+// Still 76 m out on hole 1. The Green button closes the map in on the green with its slope map drawn on it.
+{
+  assert.equal(await page.getAttribute('[data-act="green"]', 'aria-pressed'), 'false');
+  assert.match(await text('[data-act="green"]'), /^green$/i);
+  await page.click('[data-act="green"]');
+  assert.equal(await page.getAttribute('[data-act="green"]', 'aria-pressed'), 'true');
+  const key = await flat('#key');   // in the bottom panel, where the hazard tags were
+  assert.match(key, /under 1%\s*1–2%\s*2–3%\s*3–4%\s*4–6%\s*over 6%/);
+  assert.match(key, /High back, low front: 1\.6 ft of fall\./);   // 0.5 m
+  assert.match(key, /Arrows point downhill/);
+  assert.deepEqual(await page.$$eval('#key .steps span', (els) => els.map((e) => getComputedStyle(e).backgroundColor)), COLOURS.map((c) => `rgb(${rgb(c).join(', ')})`));
+  assert.equal(await page.isHidden('#chips'), true);
+  assert.equal(await page.locator('[data-act="layer"]').count(), 0, 'the Terrain button steps aside in the Green view');
+  ok('Green view: a key in the bottom panel says what each colour means, and describes the green in plain words');
+
+  const steepHex = over(COLOURS[5]), gentleHex = over(COLOURS[0]);
+  await seen(steepHex);
+  await page.waitForTimeout(400);
+  await shot('5b-green-view');
+  // the open part of the map: under the top bar, above the row of map buttons
+  const free = await page.evaluate(() => ({ top: document.querySelector('#top').getBoundingClientRect().bottom * 2, bottom: document.querySelector('#tools').getBoundingClientRect().top * 2 }));
+  const png = await grab();
+  const all = patch(png, [steepHex, gentleHex], free.top, free.bottom);
+  const across = all.x1 - all.x0, down = all.y1 - all.y0, perM = (across + down) / 2 / 24, mid = { x: (all.x0 + all.x1) / 2, y: (all.y0 + all.y1) / 2 };
+  assert.ok(Math.abs(across - down) <= 0.03 * 24 * perM, `the round green is drawn round (${across} by ${down})`);
+  assert.ok(all.x0 >= 8 && all.x1 <= 780 - 8 && all.y0 >= free.top + 8 && all.y1 <= free.bottom - 8, `all of the green is in view, clear of the panels: ${JSON.stringify(all)} in ${JSON.stringify(free)}`);
+  assert.ok(across >= 0.55 * 780, `the green fills most of the width of the screen (${across} of 780)`);
+  assert.ok(Math.abs(mid.y - (free.top + free.bottom) / 2) <= 0.06 * (free.bottom - free.top), 'and sits in the middle of the open part of the map');
+  const yellow = centroid(png, '#ffd43b'), flag = { x: yellow.x - 4.33 * 2, y: yellow.y + 15 * 2 };
+  assert.ok(Math.hypot(flag.x - mid.x, flag.y - mid.y) <= 0.5 * perM, `the slope map is centred on the green: the flag stands at its middle (${JSON.stringify(flag)} against ${JSON.stringify(mid)})`);
+  // Where a spot on the ground must be on screen, the map being turned so that GREEN_UP is at the top.
+  const B = GREEN_UP * Math.PI / 180;
+  const onScreen = (east, north) => ({ x: mid.x + perM * (east * Math.cos(B) - north * Math.sin(B)), y: mid.y - perM * (east * Math.sin(B) + north * Math.cos(B)) });
+  // The golfer is short of the flag along hole 1's own line: the white line to the flag comes in from that side.
+  const back = (BRG1 + 180) * Math.PI / 180, lineAt = onScreen(13 * Math.sin(back), 13 * Math.cos(back));
+  assert.ok(countAround(png, '#ffffff', lineAt, 7, 12) >= 3, `the map is turned to the way the green is played: the line from the golfer passes ${JSON.stringify(lineAt)}`);
+  ok('Green view: the map closes in on the green, turned to the way the hole is played, with all of the green in view');
+
+  const steep = patch(png, [steepHex], free.top, free.bottom), q = (4 * 12) / (3 * Math.PI);   // the middle of a quarter of a 12 m disc is 5.1 m out each way
+  const want = onScreen(q, q);
+  assert.ok(Math.hypot(steep.x - want.x, steep.y - want.y) <= perM, `the steep north-east quarter is drawn at ${steep.x.toFixed(0)}, ${steep.y.toFixed(0)}; it belongs at ${want.x.toFixed(0)}, ${want.y.toFixed(0)}`);
+  const share = steep.n / (Math.PI * 144 * perM * perM);
+  assert.ok(share > 0.12 && share < 0.25, `and is a quarter of the green, less its arrows (${share.toFixed(3)})`);
+  ok('Green view: the slope colours sit where the ground is, not mirrored and not turned');
+
+  assert.ok(countAround(png, INK, onScreen(-5, -5), 3 * perM) >= 150, 'dark arrows on the gentle ground');
+  assert.ok(countAround(png, IVORY, want, 3 * perM, 10) >= 150, 'pale arrows on the steep ground');
+  ok('Green view: arrows are dark on gentle ground and pale on steep ground');
+
+  // Measure a putt and drag the map: now Clear, Re-center and Green are all up. They must stay on the
+  // screen, off the small print in the corner, and Green must stay where the thumb left it.
+  const greenWas = await page.locator('[data-act="green"]').boundingBox();
+  await page.mouse.click(mid.x / 2 - 20, mid.y / 2 + 30);
+  await page.waitForSelector('[data-act="clearMeasure"]');
+  await page.mouse.move(200, 330); await page.mouse.down(); await page.mouse.move(214, 338, { steps: 4 }); await page.mouse.up();
+  await page.waitForSelector('[data-act="recenter"]');
+  const boxes = await page.evaluate(() => {
+    const box = (el) => { const r = el.getBoundingClientRect(); return { l: r.left, r: r.right, t: r.top, b: r.bottom }; };
+    return { buttons: [...document.querySelectorAll('#tools button')].map(box), credit: box(document.querySelector('#credit')), dock: document.querySelector('#dock').getBoundingClientRect().top };
+  });
+  assert.equal(boxes.buttons.length, 3);
+  for (const b of boxes.buttons) {
+    assert.ok(b.l >= 8 && b.r <= 390 - 8 && b.b <= boxes.dock, `every map button is on the screen, above the bottom panel: ${JSON.stringify(b)}`);
+    assert.ok(b.l >= boxes.credit.r + 4 || b.b <= boxes.credit.t || b.t >= boxes.credit.b, `no map button lies on the small print: ${JSON.stringify(b)} against ${JSON.stringify(boxes.credit)}`);
+  }
+  const greenNow = await page.locator('[data-act="green"]').boundingBox();
+  assert.ok(Math.abs(greenNow.x - greenWas.x) < 1 && Math.abs(greenNow.y - greenWas.y) < 1, 'the Green button has not moved');
+  await shot('5c-green-view-three-buttons');
+  await page.click('[data-act="clearMeasure"]');
+  await page.click('[data-act="recenter"]');
+  await page.waitForFunction(() => !document.querySelector('[data-act="recenter"]'));
+  ok('Green view: with Clear and Re-center up as well, the buttons stay clear of the small print and Green stays put');
+
+  await page.click('[data-act="green"]');
+  assert.equal(await page.getAttribute('[data-act="green"]', 'aria-pressed'), 'false');
+  await seen('#2f8cff');   // the golfer's own dot is on screen again
+  await page.waitForTimeout(300);
+  assert.equal(patch(await grab(), [steepHex], 0, 1688).n, 0, 'the slope colours are gone');
+  assert.equal(await page.isHidden('#key'), true);
+  assert.match(await flat('#chips'), /Bunker left/);
+  assert.match(await text('#tools'), /Terrain: shading/i);
+  ok('Green view: tapping Green again goes back to the whole hole, with its hazards and the Terrain button');
+
+  await page.click('[data-act="green"]');
+  await page.click('[data-act="next"]');
+  await page.waitForFunction(() => document.querySelector('.marker .num')?.innerText === '2');
+  assert.equal(await page.locator('[data-act="green"]').count(), 0, 'a hole with no slope map has no Green button');
+  await page.click('[data-act="prev"]');
+  await page.waitForFunction(() => document.querySelector('.marker .num')?.innerText === '1');
+  assert.equal(await page.getAttribute('[data-act="green"]', 'aria-pressed'), 'false');
+  await seen('#2f8cff');
+  ok('Green view: changing hole leaves it, and a hole with no slope map has no Green button');
+
+  // Standing on the green, which is where the view is used most: 4 m west and 4 m south of its middle, on
+  // the gentle ground. The pale blue disc that shows how sure the GPS is (5 m here) would tint the slope
+  // colours under it and stop them matching the key, so in the Green view it is drawn as a ring.
+  const onGreen = destination(G1, 225, Math.hypot(4, 4));
+  await ctx.setGeolocation({ latitude: onGreen.lat, longitude: onGreen.lon, accuracy: 5 });
+  await page.waitForFunction(() => document.querySelector('#yard .pin .num')?.innerText === '6');
+  await page.click('[data-act="green"]');
+  await seen(steepHex);
+  await page.waitForTimeout(400);
+  const stood = await grab(), dot = centroid(stood, '#2f8cff'), where = onScreen(-4, -4), sure = 5 * perM;
+  await shot('5d-green-view-standing-on-the-green');
+  assert.ok(Math.hypot(dot.x - where.x, dot.y - where.y) <= 0.5 * perM, `the golfer's dot is drawn where they stand on the slope map: ${JSON.stringify(dot)}, expected ${JSON.stringify(where)}`);
+  const clear = countAround(stood, gentleHex, dot, 0.8 * sure, 9) / (Math.PI * (0.8 * sure) ** 2);
+  assert.ok(clear > 0.5, `the slope colours round the golfer are the key's colours, not tinted (${(clear * 100).toFixed(0)}% of the ground within 4 m)`);
+  let onRing = 0;
+  for (let k = 0; k < 24; k++) {
+    const at = { x: dot.x + sure * Math.cos(k * Math.PI / 12), y: dot.y + sure * Math.sin(k * Math.PI / 12) };
+    let blue = false;
+    for (let dx = -3; dx <= 3; dx++) for (let dy = -3; dy <= 3; dy++) { const c = colourAt(stood, { x: at.x + dx, y: at.y + dy }); if (c[2] - c[0] > 40) blue = true; }
+    if (blue) onRing++;
+  }
+  assert.ok(onRing >= 16, `a blue ring 5 m from the golfer still shows how sure the GPS is (seen at ${onRing} of 24 places round it)`);
+  await page.click('[data-act="green"]');
+  await ctx.setGeolocation({ latitude: next.lat, longitude: next.lon, accuracy: 5 });
+  await page.waitForFunction(() => document.querySelector('#yard .pin .num')?.innerText === '83');
+  ok('Green view: standing on the green, the GPS circle is a ring and does not tint the slope colours');
+}
+
 // Score the hole: par 4, tap 5, fairway hit, default 2 putts.
 await page.click('[data-act="score"]');
 await page.click('[data-act="pick"][data-f="strokes"][data-v="5"]');
@@ -364,6 +534,37 @@ ok('scorecard totals fairways and greens and boxes the bogey');
 await page.click('[data-act="next"]');
 await page.waitForFunction(() => document.querySelector('.marker .num')?.innerText === '3');
 assert.notEqual(await text('#yard .pin .num'), '–');
+// Its slope map does not need a mapped green. That green is far wider than it is deep: all of it must still fit.
+{
+  // a yardage tag is a white box: nothing else on the map is a solid block of white that size
+  const whiteBlock = async (top, bottom) => {
+    const png = await grab(), white = (x, y) => colourAt(png, { x, y }).every((v) => v >= 250);
+    for (let y = Math.ceil(top) + 8; y < bottom - 8; y += 6) for (let x = 12; x < 768; x += 6) {
+      if (white(x, y) && [-10, 0, 10].every((dx) => [-7, 0, 7].every((dy) => white(x + dx, y + dy)))) return { x, y };
+    }
+    return null;
+  };
+  const open = () => page.evaluate(() => ({ top: document.querySelector('#top').getBoundingClientRect().bottom * 2, bottom: document.querySelector('#dock').getBoundingClientRect().top * 2 }));
+  let o = await open();
+  assert.ok(await whiteBlock(o.top, o.bottom), 'on the whole-hole map the creek has its yardage tag');
+  await page.click('[data-act="green"]');
+  const steep = over(COLOURS[5], '#4e7c51');   // over the stand-in photo, whose two greens are a shade either side of this
+  await until(async () => patch(await grab(), [steep], 0, 1688, 6).n > 5000, 6000);
+  await page.waitForTimeout(400);
+  const free = await page.evaluate(() => ({ top: document.querySelector('#top').getBoundingClientRect().bottom * 2, bottom: document.querySelector('#tools').getBoundingClientRect().top * 2 }));
+  const g = patch(await grab(), [steep], free.top, free.bottom, 6, 3), across = g.x1 - g.x0, deep = g.y1 - g.y0;
+  await shot('8b-green-view-wide-green');
+  assert.ok(g.x0 >= 8 && g.x1 <= 780 - 8 && g.y0 >= free.top + 8 && g.y1 <= free.bottom - 8, `all of a wide green is in view: ${JSON.stringify(g)}`);
+  // (half of this green lies under hole 3's fairway, which the app tints when no hole picture is up: the tint must not be laid over the slope colours)
+  assert.ok(across >= 0.8 * 780, `and it uses the width of the screen, in one colour from side to side (${across} of 780)`);
+  assert.ok(Math.abs(across / deep - WIDE.across / WIDE.deep) < 0.2, `drawn in its true shape (${(across / deep).toFixed(2)} wide for 1 deep)`);
+  assert.match(await text('#credit'), /Green slopes: made up for the tests/);
+  o = await open();
+  assert.equal(await whiteBlock(o.top, o.bottom), null, 'the Green view is for reading the green: no hazard yardage tags on it');
+  await page.click('[data-act="green"]');
+  assert.doesNotMatch(await text('#credit'), /Green slopes/);
+  ok('Green view: a green much wider than it is deep is fitted across the screen, with no hazard tags; the slope map\'s source is named while it is up');
+}
 // Hole 4 is not in the fixture at all.
 await page.click('[data-act="next"]');
 await page.waitForFunction(() => document.querySelector('.marker .num')?.innerText === '4');
@@ -595,8 +796,21 @@ const online = (pg) => pg.evaluate(() => window.dispatchEvent(new Event('online'
 
   await c.setOffline(true);
   const none = await openTime(2500);
-  await c.setOffline(false);
   ok(`with no signal the app opens from the phone in ${none} ms`);
+  // Still with no signal: start a round and open the Green view. The slope map (the real one for hole 1) is
+  // one of the app's own files, so it is on the phone. Nothing else is: the map around it is plain dark green.
+  await sp.click('[data-act="start"]');
+  await sp.click('[data-act="green"]');
+  const slopeColours = COLOURS.slice(1, 5).map((c) => over(c, '#0b2c20'));
+  await until(async () => patch(await sharp(await sp.screenshot()).raw().toBuffer({ resolveWithObject: true }), slopeColours, 0, 844).n > 4000, 6000);
+  assert.match((await sp.locator('#key').innerText()).replace(/\s+/g, ' '), /High back left, low back right: 2\.5 ft of fall\./);
+  await sp.screenshot({ path: path.join(OUT, '13-green-view-no-signal.png') });
+  await sp.click('[data-act="menu"]');
+  await sp.click('#sheet [data-act="scorecard"]');
+  await sp.click('#sheet [data-act="finish"]');
+  await homeUp();
+  await c.setOffline(false);
+  ok('with no signal the Green view still shows its slope map: it is kept on the phone with the app');
 
   // From here on replies are marked as on the live address: the browser may reuse a file it fetched in the last ten minutes.
   site.maxAge = 600;

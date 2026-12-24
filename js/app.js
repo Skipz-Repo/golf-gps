@@ -8,6 +8,7 @@ import * as store from './store.js';
 import { sourceFor, OVERLAYS, LAYER_ORDER } from './tiles.js';
 import { MapView } from './mapview.js';
 import { keptIndex, latestIndex, pictureUrl, savedCount, saveAll, saveBlocked, openPicture, allInPicture } from './holemaps.js';
+import * as greens from './greens.js';
 
 const COURSE_IDS = ['redwood-canyon'];
 const INK = '#0b2c20', PAPER = '#ffffff', STAKE = '#b3261e', WATER = '#3f86c9', SAND = '#d9c48a';
@@ -29,6 +30,7 @@ const S = {
   settings: store.loadSettings(),
   courses: [], course: null, shapes: null,
   maps: null, mapsSaved: 0, mapsBusy: false, mapsLoading: false, // the hole pictures: their index, and how many are on this phone
+  greens: null, green: false, slopeArt: null, // the green slope maps, whether the Green view is up, and the painting of the green on show
   round: null,
   gps: { pos: null, acc: null, at: 0, err: null },
   sim: null, measure: null, placing: false, edit: null,
@@ -156,6 +158,24 @@ function shapesDetail() {
   return text;
 }
 
+// ---------- green slope maps ----------
+
+// One small file that comes with the app (sw.js keeps it on the phone with the rest), so the
+// Green view needs no signal. Tried again whenever a signal comes back, until it is here.
+async function loadGreens() {
+  if (!S.course?.greens || S.greens) return;
+  try {
+    const r = await fetch(`courses/${S.course.greens}`);
+    const data = r.ok ? await r.json() : null;
+    if (Array.isArray(data?.greens)) S.greens = data;
+  } catch { /* no signal on a first visit, or not a slope file: the Green button is simply not offered */ }
+  if (S.greens && inPlay()) renderPlay();
+}
+
+// The slope map of the hole in play, if there is one; and the same, only while the Green view is up.
+const slopeHere = () => (S.round ? greens.greenFor(S.greens, cur()) : null);
+const slopeShown = () => (S.green && !S.edit ? slopeHere() : null);
+
 // ---------- hole pictures ----------
 
 // Runs when the app opens and whenever a signal comes back. What the phone already has is put to
@@ -274,7 +294,7 @@ function showHome() {
 
 function enterPlay(round) {
   S.round = round;
-  S.measure = null; S.edit = null; S.placing = false; S.auto = true; S.framedAt = null;
+  S.measure = null; S.edit = null; S.placing = false; S.auto = true; S.framedAt = null; S.green = false;
   $('#home').hidden = true;
   $('#play').hidden = false;
   if (!S.map) {
@@ -290,6 +310,7 @@ function enterPlay(round) {
   startGps();
   keepAwake(S.settings.keepAwake);
   saveHoleMaps();
+  loadGreens();
   showPicture();
   renderPlay();
   reframe();
@@ -350,6 +371,13 @@ function renderPlay() {
     const h = hazardText(z);
     return `<span class="tag ${esc(z.type)}">${esc(h.label)}<span class="num">${h.nums}</span></span>`;
   }).join(''));
+  // In the Green view the bottom panel explains the slope map instead of listing hazards.
+  const slope = slopeShown();
+  setHTML($('#key'), slope ? `<div class="steps" role="img" aria-label="How steep the green is, from under 1% to over 6%">${
+    greens.COLOURS.map((c, i) => `<span${i >= 4 ? ' class="dark"' : ''} style="background:${c}">${greens.STEPS[i].replace(' to ', '–')}</span>`).join('')}</div>
+    <p>${esc(greens.words(slope, S.settings.units))} <em>Arrows point downhill, longer where steeper.</em></p>` : '');
+  $('#key').hidden = !slope;
+  $('#chips').hidden = !!slope;
 
   const scoreLine = r.strokes != null ? `${r.strokes}${r.putts != null ? `, ${r.putts} putt${r.putts === 1 ? '' : 's'}` : ''}` : 'not entered';
   setHTML($('#bar'), `
@@ -358,12 +386,16 @@ function renderPlay() {
     <button data-act="score"><span>Score<small>${scoreLine}</small></span></button>
     <button data-act="next" aria-label="Next hole">${ICON.next}</button>`);
 
-  setHTML($('#tools'), [
+  const buttons = [
     S.measure ? `<button data-act="clearMeasure">${ICON.close}Clear</button>` : '',
     canPlace() && !S.edit ? `<button data-act="placeMe" aria-pressed="${S.placing}">Place me</button>` : '',
     !S.auto ? `<button data-act="recenter">${ICON.target}Re-center</button>` : '',
-    !S.edit ? `<button data-act="layer">Terrain: ${OVERLAYS[S.settings.layer]?.label || 'off'}</button>` : '',
-  ].join(''));
+    !S.edit && slopeHere() ? `<button data-act="green" aria-pressed="${S.green}">Green</button>` : '',
+    !S.edit && !slope ? `<button data-act="layer">Terrain: ${OVERLAYS[S.settings.layer]?.label || 'off'}</button>` : '',
+  ].filter(Boolean);
+  setHTML($('#tools'), (slope ? buttons.reverse() : buttons).join(''));
+  $('#tools').classList.toggle('abreast', !!slope); // side by side under the green, so they do not cover it
+  $('#credit').style.maxWidth = slope ? `min(52%, calc(100% - ${$('#tools').offsetWidth + 26}px))` : ''; // the small print keeps to the left of them
 
   let banner = '';
   if (S.edit) {
@@ -373,6 +405,8 @@ function renderPlay() {
       <div class="tools">${tools}<button data-act="editList">Remove</button><button data-act="editDone">Done</button></div>`;
   } else if (S.placing) {
     banner = 'Tap the map where you want to stand.';
+  } else if (slopeShown()) {
+    banner = ''; // the Green view keeps the map clear: its key is in the bottom panel
   } else if (!L.hole) {
     banner = 'No map for this hole yet. Open the menu to download the course map, or choose Edit this hole to place the tee and green yourself.';
   } else if (S.settings.preview && !S.sim) {
@@ -391,17 +425,25 @@ function renderPlay() {
   const pictured = S.map?.picture?.img ? S.maps : null, named = pictured?.covers || [];
   const layer = (l) => (l && !named.includes(l.id) ? l.credit : '');
   if (S.map) S.map.inset = { top: $('#top').offsetHeight, bottom: $('#dock').offsetHeight }; // both are solid: no map shows through
-  setHTML($('#credit'), [pictured?.credit, layer(S.map?.source), layer(S.map?.over), S.shapes?.source === 'osm' ? 'Shapes © OpenStreetMap contributors' : ''].filter(Boolean).map(esc).join('<br>'));
+  setHTML($('#credit'), [pictured?.credit, layer(S.map?.source), layer(S.map?.over), S.shapes?.source === 'osm' ? 'Shapes © OpenStreetMap contributors' : '', slopeShown() ? S.greens.credit : ''].filter(Boolean).map(esc).join('<br>'));
   S.map?.render();
 }
 
 function pad() {
   const b = $('#banner');
-  return { top: $('#top').offsetHeight + (b.hidden ? 0 : b.offsetHeight + 22) + 18, bottom: $('#dock').offsetHeight + 16 };
+  const tools = slopeShown() ? $('#tools').offsetHeight + 6 : 0; // in the Green view the buttons sit in a row under the green
+  return { top: $('#top').offsetHeight + (b.hidden ? 0 : b.offsetHeight + 22) + 18, bottom: $('#dock').offsetHeight + 16 + tools };
 }
 
 function reframe() {
   if (!S.map || !S.round) return;
+  const g = slopeShown();
+  if (g) { // the Green view: the whole green, the way the hole is played, as large as the open part of the map allows
+    const f = greens.frame(g);
+    S.map.fit({ center: greens.place(g, f.x, f.y), bearing: g.up, span: f.deep, wide: f.wide, fill: 0.86, least: 15 }, pad());
+    S.framedAt = playerPos();
+    return;
+  }
   const h = holeShape(cur());
   const me = playerPos();
   const f = h && frameHole(h, me);
@@ -414,7 +456,7 @@ function reframe() {
 
 function goHole(n) {
   S.round.current = Math.max(1, Math.min(S.course.par.length, n));
-  S.measure = null; S.placing = false; S.auto = true;
+  S.measure = null; S.placing = false; S.auto = true; S.green = false;
   if (S.edit) S.edit.tool = null;
   store.saveRound(S.round);
   showPicture();
@@ -452,6 +494,44 @@ function tag(ctx, x, y, text, { band = null, dark = false, size = 16 } = {}) {
   ctx.fillText(text, x + (band ? 2 : 0), y + 1);
 }
 
+// The slope map of a green: its colours cut to the green's outline, then the arrows.
+// The colours are painted once for a green and kept; only their place on the screen changes.
+function drawSlope(ctx, v, g) {
+  if (S.slopeArt?.g !== g) {
+    const art = greens.paint(g, 16), canvas = document.createElement('canvas');
+    canvas.width = art.w; canvas.height = art.h;
+    canvas.getContext('2d').putImageData(new ImageData(art.data, art.w, art.h), 0, 0);
+    S.slopeArt = { g, canvas, ppm: art.ppm, left: art.left, top: art.top, arrows: greens.arrows(g).map((a) => ({ ...greens.arrowShape(a), light: a.light })) };
+  }
+  const art = S.slopeArt;
+  const P = ([x, y]) => v.project(greens.place(g, x, y));
+  const outline = () => {
+    ctx.beginPath();
+    for (let i = 0; i < g.ring.length; i += 2) { const q = P([g.ring[i], g.ring[i + 1]]); i ? ctx.lineTo(q.x, q.y) : ctx.moveTo(q.x, q.y); }
+    ctx.closePath();
+  };
+  const o = P([0, 0]), perM = 1 / v.metresPerPixel();
+  ctx.save();
+  outline(); ctx.clip();
+  ctx.translate(o.x, o.y);
+  ctx.rotate(-v.bearing * Math.PI / 180);   // the painting has north at its top
+  ctx.scale(perM / art.ppm, perM / art.ppm);
+  ctx.globalAlpha = 0.92;
+  ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(art.canvas, art.left * art.ppm, -art.top * art.ppm);
+  ctx.restore();
+  outline(); ctx.strokeStyle = INK; ctx.lineWidth = 2; ctx.stroke();
+  for (const a of art.arrows) {
+    ctx.strokeStyle = ctx.fillStyle = a.light ? greens.IVORY : INK;
+    ctx.lineWidth = Math.max(1.4, a.width * perM);
+    const from = P(a.shaft[0]), to = P(a.shaft[1]);
+    ctx.beginPath(); ctx.moveTo(from.x, from.y); ctx.lineTo(to.x, to.y); ctx.stroke();
+    ctx.beginPath();
+    a.head.forEach((c, i) => { const q = P(c); i ? ctx.lineTo(q.x, q.y) : ctx.moveTo(q.x, q.y); });
+    ctx.closePath(); ctx.fill();
+  }
+}
+
 function drawOverlay(ctx, v) {
   if (!S.round || !S.live) return;
   const { hole: h, me, from, y, hz } = S.live;
@@ -470,6 +550,8 @@ function drawOverlay(ctx, v) {
   // left off wherever the picture shows them. A shape that runs off the picture is still drawn.
   const pic = v.picture?.img ? v.picture : null;
   const inPic = (pts) => !!pic && allInPicture(pic, pts);
+  const slope = slopeShown();
+  if (slope && !h) drawSlope(ctx, v, slope); // the slope map needs no course map
 
   if (h) {
     if (!pic) for (const f of h.fairways || []) { trace(f, true); ctx.fillStyle = 'rgba(190,230,160,0.16)'; ctx.fill(); }
@@ -497,8 +579,10 @@ function drawOverlay(ctx, v) {
       trace(h.line, false);
       ctx.setLineDash([3, 8]); ctx.strokeStyle = 'rgba(255,255,255,0.45)'; ctx.lineWidth = 1.4; ctx.stroke(); ctx.setLineDash([]);
     }
+    // The slope map goes over the fairway tint and anything else mapped across the green, so its colours stay true.
+    if (slope) drawSlope(ctx, v, slope);
     const ring = greenRing(h);
-    if (ring && (h.green.approx || !inPic(ring))) { // a green placed by hand is always outlined
+    if (ring && !slope && (h.green.approx || !inPic(ring))) { // a green placed by hand is always outlined; the slope map draws its own edge
       trace(ring, true);
       ctx.fillStyle = 'rgba(255,255,255,0.12)'; ctx.fill();
       ctx.setLineDash(h.green.approx ? [6, 5] : []);
@@ -531,7 +615,7 @@ function drawOverlay(ctx, v) {
     ctx.fillStyle = '#ffd43b'; ctx.fill(); ctx.strokeStyle = INK; ctx.lineWidth = 1.2; ctx.stroke();
   }
 
-  hz.slice(0, 4).forEach((z) => { // one label per hazard, sitting on its near edge
+  if (!slope) hz.slice(0, 4).forEach((z) => { // one label per hazard, sitting on its near edge; not in the Green view, which is for reading the green
     if (!z.reachPoint) return;
     const q = P(z.reachPoint), t = hazardText(z);
     tag(ctx, q.x, q.y, z.runs ? fmt(z.reach) : t.nums, { band: z.type === 'bunker' ? '#b39a52' : STAKE, size: 15 });
@@ -568,7 +652,11 @@ function drawOverlay(ctx, v) {
   if (me) {
     const q = P(me);
     const acc = !S.settings.preview && gpsUsable() ? S.gps.acc / v.metresPerPixel() : 0;
-    if (acc > 12) { ctx.beginPath(); ctx.arc(q.x, q.y, acc, 0, 7); ctx.fillStyle = 'rgba(47,140,255,0.18)'; ctx.fill(); }
+    if (acc > 12) { // how sure the GPS is: a pale disc, or in the Green view only a ring, so the slope colours under it stay the key's
+      ctx.beginPath(); ctx.arc(q.x, q.y, acc, 0, 7);
+      if (slope) { ctx.strokeStyle = 'rgba(47,140,255,0.9)'; ctx.lineWidth = 1.5; ctx.stroke(); }
+      else { ctx.fillStyle = 'rgba(47,140,255,0.18)'; ctx.fill(); }
+    }
     ctx.beginPath(); ctx.arc(q.x, q.y, 9.5, 0, 7); ctx.fillStyle = '#fff'; ctx.fill();
     ctx.beginPath(); ctx.arc(q.x, q.y, 6.5, 0, 7); ctx.fillStyle = '#2f8cff'; ctx.fill();
   }
@@ -828,6 +916,7 @@ const A = {
   recenter: () => { S.auto = true; renderPlay(); reframe(); },
   placeMe: () => { S.placing = !S.placing; renderPlay(); },
   clearMeasure: () => { S.measure = null; renderPlay(); },
+  green: () => { S.green = !S.green; S.auto = true; renderPlay(); reframe(); },
   layer: () => {
     const i = LAYER_ORDER.indexOf(S.settings.layer in OVERLAYS ? S.settings.layer : 'off');
     S.settings.layer = LAYER_ORDER[(i + 1) % LAYER_ORDER.length];
@@ -882,7 +971,7 @@ const A = {
   },
   scorecard: () => sheetScorecard(S.round),
   finish: () => { S.round.finishedAt = Date.now(); store.saveRound(S.round); showHome(); toast('Round saved'); },
-  editHole: () => { S.edit = { tool: null }; S.placing = false; S.measure = null; closeSheet(); renderPlay(); },
+  editHole: () => { const was = S.green; S.edit = { tool: null }; S.placing = false; S.measure = null; S.green = false; closeSheet(); renderPlay(); if (was) reframe(); },
   editTool: (d) => { S.edit.tool = S.edit.tool === d.tool ? null : d.tool; renderPlay(); },
   editList: sheetEditList,
   editDone: () => { S.edit = null; S.auto = true; renderPlay(); reframe(); },
@@ -914,7 +1003,7 @@ document.addEventListener('change', (e) => {
   if (inPlay()) { renderPlay(); if (k === 'preview') reframe(); } else renderHome();
 });
 
-window.addEventListener('online', loadHoleMaps);
+window.addEventListener('online', () => { loadHoleMaps(); loadGreens(); });
 window.addEventListener('resize', () => { if (inPlay()) { S.map?.resize(); if (S.auto) reframe(); } });
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible' && inPlay()) { keepAwake(S.settings.keepAwake); renderPlay(); }
@@ -924,6 +1013,7 @@ document.addEventListener('visibilitychange', () => {
   await loadCourses();
   renderHome();
   loadHoleMaps();
+  loadGreens();
   if ('serviceWorker' in navigator) {
     // sw.js keeps the app on the phone and answers from there, so the app opens at once. When
     // it has fetched a complete new version it takes over, and the home screen reloads onto it.
