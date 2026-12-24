@@ -25,6 +25,36 @@ first time the app is open with a signal. The home screen says how many are on
 the phone: "Hole maps: 18 of 18 saved on this phone." Once they are, the map
 shows with no signal at all.
 
+## Publishing a change
+
+The app keeps its own files on the phone and opens from there, so it opens at
+once whatever the signal. A phone moves to a new version as a whole: the next
+time the app is opened with a signal it fetches every file in the background,
+checks that the set is complete, and only then switches. The home screen
+reloads itself onto the new version, once in an opening. A round in progress,
+an open sheet or a course map that is downloading is never interrupted; the
+new version is then used from the next opening.
+
+For that to work `sw.js` carries a stamp worked out from the app's files, and
+a phone only takes a version whose files make the stamp it announces. So, each
+time any file of the app has changed:
+
+    node tests/stamp.mjs                    # before committing: writes the stamp into sw.js
+    node tests/stamp.mjs --commit           # before pushing: is the commit's stamp right?
+    node tests/stamp.mjs --live https://<your-user>.github.io/<repo>/
+                                            # a minute after pushing: is what GitHub hands out right?
+
+`node --test tests/logic.test.mjs` fails while the stamp in this folder is out
+of date. A push whose files do not make the stamp does no harm, but no phone
+takes that version, and nothing on the phone says so: the two checks above are
+how you find out. A push with the right stamp puts it right.
+
+For up to ten minutes after a push GitHub can hand out a mix of old and new
+files. A phone that meets a mix keeps what it has and tries again the next
+time the app is opened. In those minutes a phone can also be handed the
+previous version whole and step back to it; the next opening brings it
+forward again.
+
 ## Try it without being at the course
 
 Settings, then Preview mode. Tap "Place me", then tap the map to stand anywhere.
@@ -64,10 +94,27 @@ picture cut off part-way, a 5 second wait for the list of pictures, new
 pictures published while the phone cannot reach them, a phone that is full,
 and a phone that will not store anything.
 
+Opening without a signal, checked on 2026-12-23 and 24 in desktop Chrome at
+iPhone size. On the live address, with the version before `sw.js` was changed
+to read from the phone first: all 18 pictures saved, then with the network cut
+the app opened and all 18 holes showed their picture. With the present `sw.js`,
+on this Mac: a phone holding that earlier version was given this one, kept its
+18 pictures and switched over by itself (repeated fourteen times); with every
+reply made 6 seconds late the home screen was up in 0.2 seconds (the earlier
+version took 30); with the network cut the app opened and all 18 holes showed
+their picture. The same handover, the late and missing signal, a
+half-published version, two versions in one opening, a file missing from the
+saved set and a cleared set were also run in the iPhone Simulator's Safari
+(iOS 27.3, as a web page, not from the home screen). `sw.js` and its wiring
+were broken on purpose sixteen ways, one at a time (network first again, a
+half-published version accepted, hole pictures cleared, a reload in the middle
+of a round, and so on), and the tests caught each one.
+
 Not yet checked: the course map download against the real Redwood Canyon data
 in OpenStreetMap; real GPS on the course; anything on a real iPhone, including
-whether Safari keeps the saved hole pictures and how sharp they look there;
-the service worker (`sw.js`), which only runs on the live https address.
+whether Safari keeps the saved hole pictures and the app's own files, and how
+sharp the pictures look there; the app opened from the home-screen icon, which
+keeps its own storage; the present `sw.js` on the live https address.
 
 ## Layout
 
@@ -80,6 +127,8 @@ the service worker (`sw.js`), which only runs on the live https address.
 - `courses/`: scorecard data, one file per course; `<course>.holemaps.json` and
   `<course>/holes/` are that course's hole pictures
 - `fonts/`: the two bundled typefaces and their licences
+- `sw.js`: keeps the app's own files on the phone and answers from there;
+  `tests/stamp.mjs` writes its stamp (see "Publishing a change")
 - `docs/design.md`: why it is built this way and what comes later
 
 Course shapes are © OpenStreetMap contributors (ODbL).

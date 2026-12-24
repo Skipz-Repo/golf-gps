@@ -10,6 +10,8 @@ import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import { makeFixture, along1, right1, PIC1, PIC2, PIC4, PIC4_MARK, PIC_BASE, MARKS, markPoint, OUT_POND } from './fixture.mjs';
 import { toPicture } from '../js/holemaps.js';
+import { shellList, shellStamp, stampIn, readFromDisk } from './stamp.mjs';
+import { execFile } from 'node:child_process';
 
 const require = createRequire(import.meta.url);
 // Where Playwright and sharp are installed, and which Chrome to drive. Set GOLF_TEST_TOOLS
@@ -28,6 +30,10 @@ const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/jav
 // The "second phone" checks get their pictures from this server itself, not from a stand-in reply,
 // so a picture can stop arriving part-way through, as it does when a phone signal drops.
 const signal = { cut: new Set(), down: false, asked: [], picture: null };
+// For the checks on the app's own files: every reply can be made slow (a weak signal), and a file
+// can be given new contents, as when a new version of the app is published.
+// Replies can also be marked as good for ten minutes, as GitHub Pages marks them.
+const site = { slow: 0, published: new Map(), maxAge: 0, asked: [] };
 const server = http.createServer((req, res) => {
   let p = decodeURIComponent(new URL(req.url, 'http://x').pathname);
   if (p.startsWith('/courses/phone2/')) {
@@ -39,10 +45,21 @@ const server = http.createServer((req, res) => {
     return setTimeout(() => res.destroy(), 60);
   }
   if (p.endsWith('/')) p += 'index.html';
-  const file = path.join(ROOT, p);
-  if (!file.startsWith(ROOT) || !fs.existsSync(file)) { res.writeHead(404); return res.end('not found'); }
-  res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-store' });
-  fs.createReadStream(file).pipe(res);
+  site.asked.push(p);
+  const send = () => {
+    const type = { 'Content-Type': MIME[path.extname(p)] || 'application/octet-stream', 'Cache-Control': site.maxAge ? `max-age=${site.maxAge}` : 'no-store' };
+    if (site.published.has(p)) { // a newer copy of this file has been "published", or (null) it has been taken away
+      const body = site.published.get(p);
+      if (body === null) { res.writeHead(404); return res.end('not found'); }
+      res.writeHead(200, type);
+      return res.end(body);
+    }
+    const file = path.join(ROOT, p);
+    if (!file.startsWith(ROOT) || !fs.existsSync(file)) { res.writeHead(404); return res.end('not found'); }
+    res.writeHead(200, type);
+    fs.createReadStream(file).pipe(res);
+  };
+  if (site.slow) setTimeout(send, site.slow); else send();
 });
 await new Promise((r) => server.listen(8765, '127.0.0.1', r));
 
@@ -103,6 +120,15 @@ signal.picture = pic4Png;
 let pictureRequests = 0;
 let indexDelay = 0; // milliseconds the list of pictures takes to arrive: a weak signal
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+// Wait until a check comes back true. For checks that take a moment to answer (anything that looks in the
+// phone's stores): page.waitForFunction does not wait for those, it returns at once.
+const until = async (check, ms = 15000) => {
+  const end = Date.now() + ms;
+  while (!(await check().catch(() => false))) {
+    if (Date.now() > end) throw new Error(`still not true after ${ms} ms: ${check}`);
+    await wait(100);
+  }
+};
 await page.route('**/courses/redwood-canyon.holemaps.json', async (route) => {
   await wait(indexDelay);
   await route.fulfill({
@@ -485,7 +511,7 @@ const online = (pg) => pg.evaluate(() => window.dispatchEvent(new Event('online'
   // With a signal again it takes the two new pictures, and only then lets the two old ones go.
   signal.down = false; signal.asked.length = 0;
   await online(p2);
-  await p2.waitForFunction(async () => (await (await caches.open('golf-gps-holes')).keys()).filter((r) => r.url.endsWith('v=b')).length === 2, null, { timeout: 5000 });
+  await until(() => p2.evaluate(async () => (await (await caches.open('golf-gps-holes')).keys()).filter((r) => r.url.endsWith('v=b')).length === 2), 5000);
   await p2.waitForTimeout(400);
   assert.deepEqual(await stored(p2), ['phone2/hole-01.png?v=b', 'phone2/hole-02.png?v=b', 'phone2/hole-03.png?v=a', 'phone2/hole-04.png?v=a']);
   assert.equal(signal.asked.length, 2, 'only the two pictures that changed were downloaded');
@@ -509,6 +535,214 @@ const online = (pg) => pg.evaluate(() => window.dispatchEvent(new Event('online'
   await homeSays(p4, /Hole maps could not be saved on this phone, so they need a signal\./);
   await p4.context().close();
   ok('a phone that is full, or will not keep anything, is told the pictures need a signal, and is not made to download them over and over');
+}
+
+// ---------- the app's own files: read from the phone first ----------
+// The offline helper (sw.js) only starts itself on the live https address, so here it is started by hand.
+{
+  const swSource = fs.readFileSync(path.join(ROOT, 'sw.js'), 'utf8');
+  const stamp1 = stampIn(swSource), shell = shellList(swSource);
+  site.published.set('/courses/redwood-canyon.holemaps.json', null); // this phone has no hole pictures to fetch
+  const c = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+  // this phone already has the course map (taken from the first phone), and stands on the course by "Place me"
+  const courseMap = await page.evaluate(() => localStorage.getItem('golfgps:shapes:redwood-canyon'));
+  assert.ok(courseMap, 'the first phone should have the course map by now');
+  await c.addInitScript((courseMap) => {
+    if (!localStorage.getItem('test:no-course-map') && !localStorage.getItem('golfgps:shapes:redwood-canyon')) localStorage.setItem('golfgps:shapes:redwood-canyon', courseMap);
+    if (!localStorage.getItem('golfgps:settings')) localStorage.setItem('golfgps:settings', JSON.stringify({ preview: true }));
+  }, courseMap);
+  const sp = await c.newPage();
+  sp.on('pageerror', (e) => problems.push('pageerror (offline set): ' + e.message));
+  const stores = () => sp.evaluate(async () => { const o = {}; for (const n of await caches.keys()) o[n] = (await (await caches.open(n)).keys()).length; return o; });
+  const homeUp = (ms = 5000) => sp.waitForFunction(() => { const h = document.querySelector('#home'); return !!h && !h.hidden && /Which tees today/.test(h.innerText); }, null, { timeout: ms });
+  const css = () => sp.evaluate(() => fetch('css/app.css').then((r) => r.text()));
+  // The phone ends up holding exactly one set of the app's files, the one with this stamp, and nothing else has been touched.
+  // (An older set is cleared a moment after the new one takes over, so this waits for that.)
+  const onlySetIs = async (stamp) => {
+    await until(() => sp.evaluate(async (name) => { const k = await caches.keys(); return k.includes(name) && k.filter((n) => n.startsWith('golf-gps-')).length === 2; }, `golf-gps-${stamp}`));
+    assert.deepEqual(await stores(), { [`golf-gps-${stamp}`]: shell.length, 'golf-gps-holes': 1, 'another-site': 1 });
+  };
+  // Ask for a newer sw.js, as the browser does each time the app is opened, and wait until it has been taken or turned down.
+  const lookForUpdate = () => sp.evaluate(async () => {
+    const r = await navigator.serviceWorker.getRegistration();
+    await r.update().catch(() => {});
+    const w = r.installing;
+    if (w) await new Promise((res) => { const check = () => { if (w.state !== 'installing') res(); }; w.addEventListener('statechange', check); check(); });
+  });
+  // Time from asking for the page to the home screen being up, in milliseconds.
+  const openTime = async (limit) => { const t = Date.now(); await sp.reload({ waitUntil: 'commit' }); await homeUp(limit); return Date.now() - t; };
+
+  await sp.goto('http://127.0.0.1:8765/');
+  await homeUp();
+  // what an earlier version of the app left on the phone, the saved hole pictures, and another site's store
+  await sp.evaluate(async () => {
+    for (const n of ['golf-gps-v4', 'golf-gps-holes', 'another-site']) await (await caches.open(n)).put('kept', new Response('x'));
+    window.firstVisit = true;
+    await navigator.serviceWorker.register('sw.js');
+  });
+  await sp.waitForFunction(() => !!navigator.serviceWorker.controller, null, { timeout: 15000 });
+  await onlySetIs(stamp1);
+  ok('the app\'s own files are kept on the phone as one stamped set; an older set is cleared; hole pictures and other sites\' stores are left alone');
+  await sp.waitForTimeout(500);
+  assert.equal(await sp.evaluate(() => window.firstVisit), true, 'the page was reloaded');
+  ok('saving the app on the phone for the first time does not reload the page');
+
+  // One bar of signal: every reply takes 6 seconds. The app must not wait for any of them.
+  site.slow = 6000;
+  const weak = await openTime(2500);
+  site.slow = 0;
+  ok(`on a weak signal (every reply 6 seconds late) the app opens from the phone in ${weak} ms`);
+
+  await c.setOffline(true);
+  const none = await openTime(2500);
+  await c.setOffline(false);
+  ok(`with no signal the app opens from the phone in ${none} ms`);
+
+  // From here on replies are marked as on the live address: the browser may reuse a file it fetched in the last ten minutes.
+  site.maxAge = 600;
+  // A made-up later version of the app. Two of its files differ (the style sheet and the page itself), so its stamp differs.
+  const version = (label) => {
+    const files = {
+      'css/app.css': Buffer.concat([readFromDisk('css/app.css'), Buffer.from(`\n/* version ${label} */\n`)]),
+      'index.html': Buffer.concat([readFromDisk('index.html'), Buffer.from(`\n<!-- version ${label} -->\n`)]),
+    };
+    const stamp = shellStamp(swSource, (f) => files[f] || readFromDisk(f));
+    return { stamp, files, sw: Buffer.from(swSource.replace(`'${stamp1}'`, `'${stamp}'`)) };
+  };
+  // Publish it: all of it, or only its sw.js and style sheet while the page itself has not reached the server yet.
+  const publish = (v, { half = false } = {}) => {
+    site.published.set('/sw.js', v.sw);
+    site.published.set('/css/app.css', v.files['css/app.css']);
+    if (!half) site.published.set('/index.html', v.files['index.html']);
+    return v.stamp;
+  };
+  const setIsWhole = (stamp) => until(() => sp.evaluate(async ([name, n]) => (await caches.has(name)) && (await (await caches.open(name)).keys()).length === n, [`golf-gps-${stamp}`, shell.length]));
+  // The app is closed and opened again.
+  const openAgain = async () => { await sp.evaluate(() => sessionStorage.clear()); await sp.reload(); await homeUp(); };
+  // A new version arrives, the phone takes it, and the page the golfer is looking at is not reloaded.
+  const arrivesAndLeavesThePageAlone = async (stamp) => {
+    await sp.evaluate(() => { window.sameVisit = true; navigator.serviceWorker.addEventListener('controllerchange', () => { window.tookOver = true; }); });
+    await lookForUpdate();
+    await sp.waitForFunction(() => window.tookOver === true, null, { timeout: 15000 }); // times out if the page was reloaded
+    await onlySetIs(stamp);
+    await sp.waitForTimeout(300);
+    assert.equal(await sp.evaluate(() => window.sameVisit), true, 'the page was reloaded');
+  };
+
+  // A new version is published, but only part of it has reached the server the phone asks: sw.js announces the
+  // new stamp and the new style sheet is there, but the page is still the old one. The phone must not take a mixed set.
+  const two = version('two');
+  assert.notEqual(two.stamp, stamp1);
+  publish(two, { half: true });
+  await lookForUpdate();
+  assert.deepEqual(await stores(), { [`golf-gps-${stamp1}`]: shell.length, 'golf-gps-holes': 1, 'another-site': 1 });
+  await sp.reload();
+  await homeUp();
+  assert.doesNotMatch(await css(), /version two/, 'the new style sheet is in use although the rest of its version has not arrived');
+  ok('a half-published version is not taken: the phone keeps the complete set it has');
+
+  // The rest arrives. Now the phone takes the new set whole, and the home screen reloads itself onto it.
+  publish(two);
+  await sp.evaluate(() => { window.beforeUpdate = true; });
+  await lookForUpdate().catch(() => {}); // the page reloads under it
+  await sp.waitForFunction(() => !window.beforeUpdate && /Which tees today/.test(document.querySelector('#home')?.innerText || ''), null, { timeout: 15000 });
+  assert.match(await css(), /version two/);
+  await onlySetIs(two.stamp);
+  ok('a complete new version is taken up as a set, and the home screen reloads itself onto it');
+
+  // For some minutes after a publish GitHub can hand out the old and the new by turns, so versions can arrive one
+  // after another. The home screen reloads itself once in an opening, not again and again.
+  await arrivesAndLeavesThePageAlone(publish(version('two again')));
+  ok('the home screen reloads itself at most once each time the app is opened');
+
+  // A phone that has the app but not the course map yet. A new version lands in the seconds while Start round is fetching the map.
+  await sp.evaluate(() => { localStorage.setItem('test:no-course-map', '1'); localStorage.removeItem('golfgps:shapes:redwood-canyon'); });
+  await openAgain();
+  let sendTheMap;
+  const mapHeld = new Promise((r) => { sendTheMap = r; });
+  await sp.route('https://overpass-api.de/**', async (route) => {
+    await mapHeld;
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(makeFixture()) });
+  });
+  await sp.click('[data-act="start"]');
+  await sp.waitForFunction(() => /Getting the course map|Downloading the course map/.test(document.querySelector('#home').innerText));
+  await arrivesAndLeavesThePageAlone(publish(version('three')));
+  sendTheMap();
+  await sp.waitForFunction(() => !document.querySelector('#play').hidden && document.querySelector('.marker .num')?.innerText === '1');
+  ok('a new version that arrives while Start round is fetching the course map does not cut it off');
+
+  // Another arrives during the round.
+  await sp.evaluate(() => sessionStorage.clear());
+  await arrivesAndLeavesThePageAlone(publish(version('four')));
+  assert.equal(await sp.evaluate(() => !document.querySelector('#play').hidden && document.querySelector('.marker .num')?.innerText), '1');
+  assert.doesNotMatch(await sp.evaluate(() => [...document.styleSheets].map((x) => [...x.cssRules].map((r) => r.cssText).join('')).join('')), /version four/);
+  await openAgain();
+  assert.match(await css(), /version four/);
+  ok('a new version that arrives during a round is fetched but the round is left alone; the next opening uses it');
+
+  await sp.click('[data-act="settings"]');
+  await sp.waitForFunction(() => !document.querySelector('#sheet').hidden);
+  const five = version('five');
+  await arrivesAndLeavesThePageAlone(publish(five));
+  assert.equal(await sp.evaluate(() => !document.querySelector('#sheet').hidden), true);
+  ok('a new version that arrives while a sheet is open does not close it');
+
+  // The phone clears the set to make room. With a signal the app still opens, and saves the set again.
+  await sp.evaluate((name) => caches.delete(name), `golf-gps-${five.stamp}`);
+  await openAgain();
+  await setIsWhole(five.stamp);
+  assert.match(await css(), /version five/);
+  ok('if the phone clears the app\'s files, it still opens with a signal and saves them again');
+
+  // One file of the set has gone missing (a write cut short, say). Opening with a signal makes the set whole again.
+  await sp.evaluate(async (name) => { await (await caches.open(name)).delete('js/geo.js'); }, `golf-gps-${five.stamp}`);
+  assert.equal((await stores())[`golf-gps-${five.stamp}`], shell.length - 1);
+  await openAgain();
+  await setIsWhole(five.stamp);
+  await c.setOffline(true);
+  await openTime(2500);
+  await c.setOffline(false);
+  ok('a set with a file missing is made whole the next time the app is opened with a signal');
+
+  // Some other address in the app's folder is opened. The set is whole, so nothing of the app is fetched again.
+  const shellPaths = new Set(shell.map((f) => '/' + (f === './' ? 'index.html' : f)));
+  site.asked.length = 0;
+  await sp.goto('http://127.0.0.1:8765/no-such-page');
+  await sp.waitForTimeout(700);
+  assert.deepEqual(site.asked.filter((p) => shellPaths.has(p)), [], 'the app\'s files were fetched again');
+  await sp.goto('http://127.0.0.1:8765/');
+  await homeUp();
+  ok('opening some other address in the folder does not fetch the whole app again');
+
+  // The check to run after publishing: does what the address hands out match the stamp it announces?
+  const liveCheck = () => new Promise((res) => execFile(process.execPath, [path.join(ROOT, 'tests/stamp.mjs'), '--live', 'http://127.0.0.1:8765/'], (err, out, errOut) => res({ code: err ? err.code : 0, said: out + errOut })));
+  let checked = await liveCheck();
+  assert.equal(checked.code, 0, checked.said);
+  assert.match(checked.said, new RegExp(`${five.stamp}.*matches`));
+  site.published.set('/css/app.css', Buffer.from('/* a file that is not the one the stamp was made from */'));
+  checked = await liveCheck();
+  assert.equal(checked.code, 1, checked.said);
+  assert.match(checked.said, /does not match/);
+  site.published.set('/css/app.css', five.files['css/app.css']);
+  ok('the after-publishing check tells a published version that matches its stamp from one that does not');
+
+  // Suppose the phone's store itself stops answering. With a signal the app must still open, from the network.
+  // (The same sw.js, with a few lines in front that let this check make the store fail.)
+  const breakable = `{ const open = caches.open.bind(caches); let broken = false; caches.open = (n) => (broken ? Promise.reject(new Error('the store is broken')) : open(n)); self.addEventListener('message', (e) => { if (e.data === 'break the store') broken = true; }); }\n`;
+  site.published.set('/sw.js', Buffer.concat([Buffer.from(breakable), five.sw]));
+  await sp.evaluate(() => sessionStorage.clear());
+  await lookForUpdate().catch(() => {}); // the home screen reloads under it
+  await until(() => sp.evaluate(async () => { const r = await navigator.serviceWorker.getRegistration(); return !r.installing && !r.waiting && r.active?.state === 'activated' && !!navigator.serviceWorker.controller; }));
+  await homeUp();
+  await sp.evaluate(() => navigator.serviceWorker.controller.postMessage('break the store'));
+  await sp.waitForTimeout(300);
+  await sp.reload();
+  await homeUp();
+  assert.match(await css(), /version five/);
+  ok('if the phone\'s store gives an error, the app still opens with a signal');
+  site.published.clear();
+  site.maxAge = 0;
+  await c.close();
 }
 
 await browser.close();

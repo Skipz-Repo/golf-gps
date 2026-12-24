@@ -924,7 +924,21 @@ document.addEventListener('visibilitychange', () => {
   await loadCourses();
   renderHome();
   loadHoleMaps();
-  if ('serviceWorker' in navigator && location.protocol === 'https:') {
-    navigator.serviceWorker.register('sw.js').catch(() => {});
+  if ('serviceWorker' in navigator) {
+    // sw.js keeps the app on the phone and answers from there, so the app opens at once. When
+    // it has fetched a complete new version it takes over, and the home screen reloads onto it.
+    // Never during a round, with a sheet open or while the course map is downloading: then the
+    // new version waits for the next opening. And only once in an opening, so that versions
+    // arriving one after another cannot keep reloading the page.
+    const hadOne = !!navigator.serviceWorker.controller;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!hadOne || inPlay() || S.busy || !$('#sheet').hidden) return;
+      try {
+        if (sessionStorage.getItem('golfgps:reloaded')) return;
+        sessionStorage.setItem('golfgps:reloaded', '1');
+      } catch { return; }
+      location.reload();
+    });
+    if (location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
   }
 })();

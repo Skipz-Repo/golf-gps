@@ -7,6 +7,11 @@ import { greenYardages, hazardsInPlay, frameHole, holeBearing } from '../js/cour
 import { parseOverpass, overpassQuery } from '../js/osm.js';
 import { newRound, totals, gir, shotLengths, clubStats, formatToPar } from '../js/score.js';
 import { makeFixture, T1, G1, T2, G2, G3, BRG1, LEN1, LEN2, along1, left1 } from './fixture.mjs';
+import { shellList, shellStamp, stampIn, readFromDisk, checkStamp } from './stamp.mjs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { execFileSync } from 'node:child_process';
 import { toPicture, fromPicture, inPicture, allInPicture, localInPicture, keepRecent, canSave, saveBlocked, savedCount, saveAll, pictureUrl } from '../js/holemaps.js';
 
 const near = (a, b, tol, msg) => assert.ok(Math.abs(a - b) <= tol, `${msg || ''} expected ${b} ±${tol}, got ${a}`);
@@ -329,4 +334,40 @@ test('hole pictures where the phone does not allow saving: nothing throws, nothi
   assert.equal(await saveAll(index, () => { calls++; }), 0);
   assert.equal(calls, 0);
   assert.equal(pictureUrl(index, PIC), 'courses/x/x.jpg?v=t');
+});
+
+// ---------- the app's own files, kept on the phone as one set ----------
+
+test('offline set: the stamp in sw.js matches the files, so phones are told when any of them changes', () => {
+  const sw = fs.readFileSync(new URL('../sw.js', import.meta.url), 'utf8');
+  assert.equal(stampIn(sw), shellStamp(sw, readFromDisk), 'a file in the offline set changed: run  node tests/stamp.mjs');
+});
+
+test('offline set: every file the app is made of is in it, and every file in it exists', () => {
+  const root = new URL('../', import.meta.url);
+  const list = shellList(fs.readFileSync(new URL('sw.js', root), 'utf8'));
+  const inFolder = (dir, end) => fs.readdirSync(new URL(dir + '/', root)).filter((f) => f.endsWith(end)).map((f) => `${dir}/${f}`);
+  const needed = ['./', 'index.html', 'manifest.webmanifest', ...inFolder('js', '.js'), ...inFolder('css', '.css'), ...inFolder('fonts', '.woff'), ...inFolder('courses', '.scorecard.json')];
+  for (const f of needed) assert.ok(list.includes(f), `${f} is missing from the SHELL list in sw.js, so it would not be there with no signal`);
+  for (const f of list) assert.ok(fs.existsSync(new URL(f === './' ? 'index.html' : f, root)), `${f} is listed in sw.js but does not exist`);
+  // the list of hole pictures is looked after by the page itself (js/holemaps.js), not kept in this set
+  assert.ok(!list.some((f) => f.endsWith('.holemaps.json')));
+});
+
+test('stamp tool: tells a set of files that matches its stamp from one that does not', () => {
+  const read = (f) => readFromDisk(f);
+  assert.equal(checkStamp(read).ok, true);
+  const changed = checkStamp((f) => (f === 'js/geo.js' ? Buffer.from('// changed after stamping') : read(f)));
+  assert.equal(changed.ok, false);
+  assert.notEqual(changed.worked, changed.carried);
+  assert.equal(checkStamp((f) => (f === 'sw.js' ? Buffer.from('const SHELL = [];') : read(f))).ok, false, 'an sw.js with no stamp is not a match');
+});
+
+test('stamp tool: also works when the folder is reached through a link', () => {
+  const link = path.join(os.tmpdir(), `golf-gps-link-${process.pid}`);
+  fs.symlinkSync(fileURLToPath(new URL('../', import.meta.url)), link);
+  try {
+    const said = execFileSync(process.execPath, [path.join(link, 'tests', 'stamp.mjs'), '--check'], { encoding: 'utf8' });
+    assert.match(said, /is stamped [0-9a-f]{12}, which matches/);
+  } finally { fs.unlinkSync(link); }
 });
