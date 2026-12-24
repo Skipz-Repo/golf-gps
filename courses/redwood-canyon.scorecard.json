@@ -206,5 +206,6 @@
     "18": "Maintenance yard and parking lot are out of bounds."
   },
   "imagery": "naipca",
+  "holeMaps": "redwood-canyon.holemaps.json",
   "state": "CA"
 }

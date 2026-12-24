@@ -20,6 +20,11 @@ own phone.
 The first time, tap "Download course map" while you have a signal. After that
 the yardages work without one.
 
+The hole pictures (about 10 MB for Redwood Canyon's 18) save themselves the
+first time the app is open with a signal. The home screen says how many are on
+the phone: "Hole maps: 18 of 18 saved on this phone." Once they are, the map
+shows with no signal at all.
+
 ## Try it without being at the course
 
 Settings, then Preview mode. Tap "Place me", then tap the map to stand anywhere.
@@ -30,16 +35,39 @@ Settings, then Preview mode. Tap "Place me", then tap the map to stand anywhere.
     node tests/browser.check.mjs       # the real app in headless Chrome
 
 The browser check needs Playwright, sharp and Google Chrome. It uses a mocked
-GPS position, stand-in photo tiles and a made-up three-hole layout
-(`tests/fixture.mjs`), not the real course.
+GPS position, stand-in photo tiles, made-up hole pictures and a made-up
+three-hole layout (`tests/fixture.mjs`), not the real course.
+
+On a Mac it finds Chrome in Applications. If Playwright and sharp are installed
+in a folder outside this one, say where:
+
+    GOLF_TEST_TOOLS=/path/to/node_modules node tests/browser.check.mjs
+
+`GOLF_TEST_CHROME` does the same for Chrome somewhere unusual.
 
 ## What has and has not been checked
 
 Checked: the maths against known distances; every screen at iPhone size with a
 mocked GPS; that the USGS photo tiles load for this course.
 
+Hole pictures, checked on 2026-12-23 in desktop Chrome at iPhone size (390 by
+844): all 18 Redwood Canyon holes with the network cut, by eye, with the flag,
+front and back dots and hazard tags sitting on the drawn green, bunkers and
+water; four holes from part-way up the fairway; two holes with the live photo
+around the picture. While building, the code was broken on purpose eleven ways,
+one at a time (picture turned the wrong way, 3% too big, shapes drawn twice or
+not at all, a dropped signal treated as a full phone, and so on), and the tests
+caught each one. That was done by hand; the tests do not repeat it.
+
+The saving was also checked against a bad signal with made-up pictures: a
+picture cut off part-way, a 5 second wait for the list of pictures, new
+pictures published while the phone cannot reach them, a phone that is full,
+and a phone that will not store anything.
+
 Not yet checked: the course map download against the real Redwood Canyon data
-in OpenStreetMap, and real GPS on the course.
+in OpenStreetMap; real GPS on the course; anything on a real iPhone, including
+whether Safari keeps the saved hole pictures and how sharp they look there;
+the service worker (`sw.js`), which only runs on the live https address.
 
 ## Layout
 
@@ -47,7 +75,10 @@ in OpenStreetMap, and real GPS on the course.
 - `js/geo.js`, `js/course.js`, `js/score.js`: distance, yardage and score maths
 - `js/osm.js`: turns OpenStreetMap golf mapping into holes
 - `js/mapview.js`, `js/tiles.js`: the canvas map and where its photos come from
-- `courses/`: scorecard data, one file per course
+- `js/holemaps.js`: the drawn hole pictures: where each sits on the ground, and
+  saving them on the phone
+- `courses/`: scorecard data, one file per course; `<course>.holemaps.json` and
+  `<course>/holes/` are that course's hole pictures
 - `fonts/`: the two bundled typefaces and their licences
 - `docs/design.md`: why it is built this way and what comes later
 
@@ -55,6 +86,22 @@ Course shapes are © OpenStreetMap contributors (ODbL).
 
 ## The map layers
 
+0. The hole picture, when the course has them and "Hole pictures" is on in
+   Settings (it is by default). It is a drawn picture of the one hole, made from
+   the same aerial photo and ground heights, with its own hill shading. Each has
+   an entry in `courses/<course>.holemaps.json` saying where it sits: centre,
+   which compass bearing is up, metres per pixel. With a picture showing, the
+   live photo is still drawn around it when there is a signal. A photo square
+   is skipped only when all that can be seen of it is under the picture, which
+   on this course means once you are on the hole: from the tee the app fetches
+   as many squares as it did before. The app's own green, bunker and pond
+   shapes are left off where the picture draws them, and the red line round
+   water stays. The phone keeps its own copy of the list of pictures, so it
+   never waits on the network for a picture it has. When new pictures are
+   published, a phone fetches them beside its saved set and lets the old ones
+   go only once the new ones are in. Turn "Hole pictures" off to get the map as it
+   was. The pictures are made outside this repository (`pack_for_app.py` in the
+   folder above writes them here).
 1. Aerial photo. "Sharpest available" picks Esri World Imagery when an Esri key
    is saved in Settings, otherwise the course's own free source (California
    NAIP 2022 at 60 cm for Redwood Canyon), otherwise USGS photos at 2 m.

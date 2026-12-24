@@ -7,6 +7,7 @@ import { DEFAULT_CLUBS, newRound, totals, formatToPar, shotLengths, clubStats } 
 import * as store from './store.js';
 import { sourceFor, OVERLAYS, LAYER_ORDER } from './tiles.js';
 import { MapView } from './mapview.js';
+import { keptIndex, latestIndex, pictureUrl, savedCount, saveAll, saveBlocked, openPicture, allInPicture } from './holemaps.js';
 
 const COURSE_IDS = ['redwood-canyon'];
 const INK = '#0b2c20', PAPER = '#ffffff', STAKE = '#b3261e', WATER = '#3f86c9', SAND = '#d9c48a';
@@ -27,6 +28,7 @@ const ICON = {
 const S = {
   settings: store.loadSettings(),
   courses: [], course: null, shapes: null,
+  maps: null, mapsSaved: 0, mapsBusy: false, mapsLoading: false, // the hole pictures: their index, and how many are on this phone
   round: null,
   gps: { pos: null, acc: null, at: 0, err: null },
   sim: null, measure: null, placing: false, edit: null,
@@ -154,6 +156,66 @@ function shapesDetail() {
   return text;
 }
 
+// ---------- hole pictures ----------
+
+// Runs when the app opens and whenever a signal comes back. What the phone already has is put to
+// use at once; the network is only asked afterwards, for a newer set or for pictures still missing.
+async function loadHoleMaps() {
+  if (!S.course?.holeMaps || S.mapsLoading) return;
+  S.mapsLoading = true;
+  const url = `courses/${S.course.holeMaps}`;
+  const kept = keptIndex(url);
+  if (kept && !S.maps) await useHoleMaps(kept);
+  const latest = await latestIndex(url, kept);
+  if (latest && latest !== S.maps) await useHoleMaps(latest);
+  S.mapsLoading = false;
+  saveHoleMaps();
+}
+
+async function useHoleMaps(index) {
+  S.maps = index;
+  S.mapsSaved = await savedCount(index);
+  refreshSheetOrHome();
+  if (inPlay()) { showPicture(); renderPlay(); }
+}
+
+// Runs by itself whenever the app is open with a signal, until the phone has them all.
+async function saveHoleMaps() {
+  if (!S.maps || S.mapsBusy || saveBlocked() || S.mapsSaved >= S.maps.holes.length) return;
+  S.mapsBusy = true;
+  refreshSheetOrHome();
+  S.mapsSaved = await saveAll(S.maps, (n) => { S.mapsSaved = n; refreshSheetOrHome(); });
+  S.mapsBusy = false;
+  refreshSheetOrHome();
+}
+
+function mapsNote() {
+  if (!S.maps) return '';
+  const all = S.maps.holes.length, n = S.mapsSaved;
+  if (n >= all) return `Hole maps: ${n} of ${all} saved on this phone.`;
+  if (saveBlocked()) return 'Hole maps could not be saved on this phone, so they need a signal.';
+  if (S.mapsBusy) return `Hole maps: saving, ${n} of ${all} on this phone so far.`;
+  return `Hole maps: ${n} of ${all} saved on this phone. Open the app with a signal to save the rest.`;
+}
+
+// Hand the map the picture for the hole in play. Its place is known at once;
+// the picture itself follows when it has been read from the phone or fetched.
+function showPicture() {
+  if (!S.map || !S.round) return;
+  const n = cur();
+  const entry = S.settings.holePictures && S.maps ? S.maps.holes.find((h) => h.n === n) : null;
+  if (!entry) { S.map.setPicture(null); return; }
+  const key = pictureUrl(S.maps, entry);
+  if (S.map.picture?.key === key) return;
+  const pic = { ...entry, key, img: null };
+  S.map.setPicture(pic);
+  openPicture(S.maps, n).then(
+    (img) => { if (S.map.picture === pic) { pic.img = img; renderPlay(); } },
+    () => { if (S.map.picture === pic) S.map.setPicture(null); },
+  );
+  if (S.maps.holes.some((h) => h.n === n + 1)) openPicture(S.maps, n + 1).catch(() => {}); // have the next hole ready
+}
+
 // ---------- home ----------
 
 function renderHome() {
@@ -194,7 +256,7 @@ function renderHome() {
     ${open ? `<button class="btn primary" data-act="resume">Resume round, hole ${open.current}</button>
               <button class="btn" data-act="start" ${S.busy ? 'disabled' : ''}>Start a new round</button>`
            : `<button class="btn primary" data-act="start" ${S.busy ? 'disabled' : ''}>${S.busy ? 'Getting the course map…' : 'Start round'}</button>`}
-    <p class="mapnote">${esc(mapNote)} <button class="link" data-act="courseMap">Course map</button></p>
+    <p class="mapnote">${esc(mapNote)}${mapsNote() ? `<br>${esc(mapsNote())}` : ''} <button class="link" data-act="courseMap">Course map</button></p>
     <section class="ledger"><h2>Rounds</h2>${history}</section>
     <nav class="foot"><button class="link" data-act="stats">My distances</button><button class="link" data-act="settings">Settings</button></nav>`);
 }
@@ -227,6 +289,8 @@ function enterPlay(round) {
   }
   startGps();
   keepAwake(S.settings.keepAwake);
+  saveHoleMaps();
+  showPicture();
   renderPlay();
   reframe();
 }
@@ -323,7 +387,11 @@ function renderPlay() {
   b.hidden = !banner;
   b.style.top = `${$('#top').offsetHeight + 22}px`; // clears the tail of the ribbon
 
-  setHTML($('#credit'), [S.map?.source?.credit, S.map?.over?.credit, S.shapes?.source === 'osm' ? 'Shapes © OpenStreetMap contributors' : ''].filter(Boolean).map(esc).join('<br>'));
+  // A hole picture credits its own sources. Layers the index says are from those same sources are not named again.
+  const pictured = S.map?.picture?.img ? S.maps : null, named = pictured?.covers || [];
+  const layer = (l) => (l && !named.includes(l.id) ? l.credit : '');
+  if (S.map) S.map.inset = { top: $('#top').offsetHeight, bottom: $('#dock').offsetHeight }; // both are solid: no map shows through
+  setHTML($('#credit'), [pictured?.credit, layer(S.map?.source), layer(S.map?.over), S.shapes?.source === 'osm' ? 'Shapes © OpenStreetMap contributors' : ''].filter(Boolean).map(esc).join('<br>'));
   S.map?.render();
 }
 
@@ -337,7 +405,9 @@ function reframe() {
   const h = holeShape(cur());
   const me = playerPos();
   const f = h && frameHole(h, me);
+  const pic = S.map.picture;
   if (f) S.map.fit(f, pad());
+  else if (pic) S.map.fit({ center: pic.centre, bearing: pic.up, span: pic.h * pic.mpp * 0.7 }, pad()); // no tee or green yet: show the picture to place them on
   else S.map.setView({ center: (h && teePoint(h)) || me || S.course.approxCenter, zoom: 16.5, bearing: 0 });
   S.framedAt = me;
 }
@@ -347,6 +417,7 @@ function goHole(n) {
   S.measure = null; S.placing = false; S.auto = true;
   if (S.edit) S.edit.tool = null;
   store.saveRound(S.round);
+  showPicture();
   renderPlay();
   reframe();
 }
@@ -395,15 +466,21 @@ function drawOverlay(ctx, v) {
     ctx.strokeStyle = colour; ctx.lineWidth = width; ctx.stroke();
   };
   ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+  // The hole picture already draws the green, bunkers and ponds, so the app's own shapes are
+  // left off wherever the picture shows them. A shape that runs off the picture is still drawn.
+  const pic = v.picture?.img ? v.picture : null;
+  const inPic = (pts) => !!pic && allInPicture(pic, pts);
 
   if (h) {
-    for (const f of h.fairways || []) { trace(f, true); ctx.fillStyle = 'rgba(190,230,160,0.16)'; ctx.fill(); }
+    if (!pic) for (const f of h.fairways || []) { trace(f, true); ctx.fillStyle = 'rgba(190,230,160,0.16)'; ctx.fill(); }
     for (const t of h.teeBoxes || []) { trace(t, true); ctx.strokeStyle = 'rgba(255,255,255,0.7)'; ctx.lineWidth = 1.3; ctx.stroke(); }
     for (const z of h.hazards || []) {
       const wet = z.type === 'water' || z.type === 'creek';
       if (z.shape === 'ring') {
+        const drawn = inPic(z.pts);
+        if (drawn && !wet) continue;
         trace(z.pts, true);
-        ctx.fillStyle = wet ? 'rgba(63,134,201,0.45)' : 'rgba(217,196,138,0.6)'; ctx.fill();
+        if (!drawn) { ctx.fillStyle = wet ? 'rgba(63,134,201,0.45)' : 'rgba(217,196,138,0.6)'; ctx.fill(); }
         ctx.strokeStyle = wet ? STAKE : '#7d6c36'; ctx.lineWidth = wet ? 2 : 1.3; ctx.stroke(); // red line = penalty area, as on the course card
       } else if (z.shape === 'line') {
         trace(z.pts, false);
@@ -421,7 +498,7 @@ function drawOverlay(ctx, v) {
       ctx.setLineDash([3, 8]); ctx.strokeStyle = 'rgba(255,255,255,0.45)'; ctx.lineWidth = 1.4; ctx.stroke(); ctx.setLineDash([]);
     }
     const ring = greenRing(h);
-    if (ring) {
+    if (ring && (h.green.approx || !inPic(ring))) { // a green placed by hand is always outlined
       trace(ring, true);
       ctx.fillStyle = 'rgba(255,255,255,0.12)'; ctx.fill();
       ctx.setLineDash(h.green.approx ? [6, 5] : []);
@@ -671,6 +748,7 @@ function sheetCourseMap() {
   openSheet('courseMap', `<h2>Course map</h2>
     <p class="sub">Hole routes, greens, bunkers, ponds and creeks come from OpenStreetMap, a free map anyone can improve.</p>
     <p>${esc(shapesDetail())}</p>
+    ${mapsNote() ? `<p>${esc(mapsNote())}</p>` : ''}
     <button class="btn primary" data-act="download" ${S.busy ? 'disabled' : ''}>${S.busy ? 'Downloading…' : S.shapes ? 'Download again' : 'Download course map'}</button>
     ${S.shapes ? '<button class="btn" data-act="copyShapes">Copy course map</button>' : ''}
     <button class="btn" data-act="closeSheet">Close</button>`);
@@ -681,8 +759,9 @@ function sheetSettings() {
   const opt = (v, l, curv) => `<option value="${v}" ${v === curv ? 'selected' : ''}>${l}</option>`;
   openSheet('settings', `<h2>Settings</h2>
     <label class="field"><span>Distances in</span><select data-set="units">${opt('yd', 'Yards', s.units)}${opt('m', 'Metres', s.units)}</select></label>
+    ${S.maps ? `<label class="check"><span>Hole pictures<small>Use the drawn picture of each hole as the map. They are saved on this phone, so they work with no signal.</small></span><input type="checkbox" data-set="holePictures" ${s.holePictures ? 'checked' : ''}></label>` : ''}
     <label class="field"><span>Aerial photos</span><select data-set="imagery">${opt('best', 'Sharpest available', s.imagery)}${opt('naipca', 'California aerial photos, 60 cm', s.imagery)}${opt('usgs', 'USGS aerial photos, 2 m', s.imagery)}${opt('custom', 'My own tile address', s.imagery)}${opt('none', 'None, shapes only', s.imagery)}</select>
-      <small>Showing now: ${esc(sourceFor(s, S.course).label)}.</small></label>
+      <small>Showing now: ${esc(sourceFor(s, S.course).label)}.${S.maps && s.holePictures ? ' With hole pictures on, the photo only shows around the picture.' : ''}</small></label>
     <label class="field"><span>Esri key, for the sharpest photos</span><input type="text" data-set="esriKey" value="${esc(s.esriKey)}" placeholder="Paste your key" autocapitalize="off" autocorrect="off" spellcheck="false">
       <small>Free at location.arcgis.com. With a key saved, Sharpest available uses Esri's photos, about a foot per pixel.</small></label>
     ${s.imagery === 'custom' ? `<label class="field"><span>Tile address</span><input type="url" data-set="customTiles" value="${esc(s.customTiles)}" placeholder="https://…/{z}/{x}/{y}.jpg" autocapitalize="off" autocorrect="off">
@@ -830,10 +909,12 @@ document.addEventListener('change', (e) => {
   if (k === 'imagery' || k === 'customTiles' || k === 'esriKey') S.map?.setSource(sourceFor(S.settings, S.course));
   if (k === 'keepAwake' && inPlay()) keepAwake(S.settings.keepAwake);
   if (k === 'preview') S.auto = true;
-  if (k === 'imagery' || k === 'units' || k === 'esriKey') sheetSettings();
+  if (k === 'holePictures') showPicture();
+  if (k === 'imagery' || k === 'units' || k === 'esriKey' || k === 'holePictures') sheetSettings();
   if (inPlay()) { renderPlay(); if (k === 'preview') reframe(); } else renderHome();
 });
 
+window.addEventListener('online', loadHoleMaps);
 window.addEventListener('resize', () => { if (inPlay()) { S.map?.resize(); if (S.auto) reframe(); } });
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible' && inPlay()) { keepAwake(S.settings.keepAwake); renderPlay(); }
@@ -842,6 +923,7 @@ document.addEventListener('visibilitychange', () => {
 (async function init() {
   await loadCourses();
   renderHome();
+  loadHoleMaps();
   if ('serviceWorker' in navigator && location.protocol === 'https:') {
     navigator.serviceWorker.register('sw.js').catch(() => {});
   }

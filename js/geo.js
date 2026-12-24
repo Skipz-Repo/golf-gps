@@ -154,6 +154,26 @@ export function lineThroughRing(from, through, ring) {
   return { near, far, nearPoint: at(near), farPoint: at(far) };
 }
 
+// The part of a convex shape (a list of [x, y]) that lies inside the box
+// x0..x1, y0..y1. Returns [] when none of it does.
+export function clipToBox(shape, x0, y0, x1, y1) {
+  const cut = (pts, inside, cross) => {
+    const out = [];
+    pts.forEach((a, i) => {
+      const b = pts[(i + 1) % pts.length];
+      if (inside(a)) out.push(a);
+      if (inside(a) !== inside(b)) out.push(cross(a, b));
+    });
+    return out;
+  };
+  const atX = (x) => (a, b) => [x, a[1] + ((b[1] - a[1]) * (x - a[0])) / (b[0] - a[0])];
+  const atY = (y) => (a, b) => [a[0] + ((b[0] - a[0]) * (y - a[1])) / (b[1] - a[1]), y];
+  let p = cut(shape, (q) => q[0] >= x0, atX(x0));
+  p = cut(p, (q) => q[0] <= x1, atX(x1));
+  p = cut(p, (q) => q[1] >= y0, atY(y0));
+  return cut(p, (q) => q[1] <= y1, atY(y1));
+}
+
 // Web Mercator, 256 px tiles. Returns world pixel coordinates at zoom z.
 export function mercator(p, z) {
   const n = 256 * 2 ** z;

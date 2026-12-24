@@ -1,7 +1,9 @@
-// A small canvas map: aerial photo tiles underneath, anything the app wants to
-// draw on top. Rotates freely so the green can sit at the top of the screen.
+// A small canvas map: aerial photo tiles underneath, the drawn picture of the
+// hole over them when there is one, then anything the app wants to draw on top.
+// Rotates freely so the green can sit at the top of the screen.
 
-import { mercator, unmercator, metresPerPixel } from './geo.js';
+import { mercator, unmercator, metresPerPixel, clipToBox } from './geo.js';
+import { localInPicture } from './holemaps.js';
 
 const TILE = 256;
 const RAD = Math.PI / 180;
@@ -17,6 +19,8 @@ export class MapView {
     this.tiles = new Map();
     this.over = null;            // optional blended layer (terrain shading or slope)
     this.overTiles = new Map();
+    this.picture = null;         // the hole's drawn picture: { w, h, centre, up, mpp, img } (see holemaps.js)
+    this.inset = { top: 0, bottom: 0 }; // how much of the canvas the app's solid top bar and bottom panel hide
     this.overlay = null;         // (ctx, view) => void
     this.onTap = null;           // (latlon, {x, y}) => void
     this.onUserMove = null;      // () => void
@@ -32,6 +36,12 @@ export class MapView {
   setSource(source) {
     if (this.source?.id !== source?.id) this.tiles.clear();
     this.source = source;
+    this.render();
+  }
+
+  // The picture is placed as soon as it is known, and drawn once `pic.img` is set.
+  setPicture(pic) {
+    this.picture = pic || null;
     this.render();
   }
 
@@ -114,9 +124,22 @@ export class MapView {
     return t;
   }
 
+  // The part of the canvas that can be seen, as a shape in the map's own
+  // unturned frame: Web Mercator pixels at this zoom, measured from the centre.
+  _window() {
+    const { w, h } = this, a = this._angle(), cos = Math.cos(a), sin = Math.sin(a);
+    const top = this.inset.top, bottom = Math.max(top + 1, h - this.inset.bottom);
+    return [[0, top], [w, top], [w, bottom], [0, bottom]].map(([x, y]) => {
+      const u = x - w / 2, v = y - h / 2;
+      return [u * cos + v * sin, -u * sin + v * cos];
+    });
+  }
+
   // Draw one tile source across the view. `borrow` fills gaps from loaded
-  // parent tiles; `lap` overlaps neighbours slightly to hide seams.
-  _layer(source, cache, borrow, lap) {
+  // parent tiles; `lap` overlaps neighbours slightly to hide seams. A tile is
+  // neither fetched nor drawn when none of it can be seen, or when all that
+  // can be seen of it lies under the picture `pic`.
+  _layer(source, cache, borrow, lap, pic) {
     const { ctx, w, h } = this;
     const tz = Math.max(1, Math.min(source.maxNative, Math.round(this.zoom)));
     const scale = 2 ** (this.zoom - tz);
@@ -125,9 +148,15 @@ export class MapView {
     const x0 = Math.floor((c.x - reach) / TILE), x1 = Math.floor((c.x + reach) / TILE);
     const y0 = Math.floor((c.y - reach) / TILE), y1 = Math.floor((c.y + reach) / TILE);
     const size = TILE * scale + lap;
+    const seen = this._window();
+    const here = mercator(this.center, this.zoom), there = pic && mercator(pic.centre, this.zoom);
+    const px = there ? there.x - here.x : 0, py = there ? there.y - here.y : 0; // the picture's centre, from ours
     for (let ty = y0; ty <= y1; ty++) {
       for (let tx = x0; tx <= x1; tx++) {
         const dx = (tx * TILE - c.x) * scale, dy = (ty * TILE - c.y) * scale;
+        const part = clipToBox(seen, dx, dy, dx + TILE * scale, dy + TILE * scale);
+        if (!part.length) continue;
+        if (pic && part.every(([x, y]) => localInPicture(pic, this.zoom, x - px, y - py, 2))) continue;
         const t = this._tile(cache, source, tz, tx, ty);
         if (t?.ok) { ctx.drawImage(t.img, dx, dy, size, size); continue; }
         if (!borrow) continue;
@@ -150,22 +179,46 @@ export class MapView {
     ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = 1;
     ctx.fillStyle = '#0b2c20';
     ctx.fillRect(0, 0, w, h);
-    if (this.source?.url || this.over?.url) {
+    const pic = this.picture;
+    const photo = this.source?.url ? this.source : null, over = this.over?.url ? this.over : null;
+    const tiles = (draw) => {
       ctx.save();
       ctx.translate(w / 2, h / 2);
       ctx.rotate(this._angle());
       ctx.imageSmoothingEnabled = true;
       ctx.imageSmoothingQuality = 'high';
-      if (this.source?.url) this._layer(this.source, this.tiles, true, 0.6);
-      if (this.over?.url) { // terrain from the laser survey, blended over the photo
-        ctx.globalCompositeOperation = this.source?.url ? (this.over.blend || 'source-over') : 'source-over';
-        ctx.globalAlpha = this.source?.url ? (this.over.alpha ?? 1) : 1;
-        this._layer(this.over, this.overTiles, false, 0);
-        ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = 1;
-      }
+      draw();
       ctx.restore();
-    }
+    };
+    const terrain = (based, hidden) => { // terrain from the laser survey, blended over what lies beneath
+      ctx.globalCompositeOperation = based ? (over.blend || 'source-over') : 'source-over';
+      ctx.globalAlpha = based ? (over.alpha ?? 1) : 1;
+      this._layer(over, this.overTiles, false, 0, hidden);
+      ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = 1;
+    };
+    // A picture carries its own hill shading, so a layer marked `underPicture`
+    // goes beneath it and shows only around it. Other layers go over it.
+    const beneath = over && (!pic || over.underPicture);
+    if (photo || beneath) tiles(() => {
+      if (photo) this._layer(photo, this.tiles, true, 0.6, pic);
+      if (beneath) terrain(!!photo, pic);
+    });
+    if (pic?.img) this._picture(pic);
+    if (over && !beneath) tiles(() => terrain(!!(photo || pic.img), null));
     if (this.overlay) this.overlay(ctx, this);
+  }
+
+  _picture(pic) {
+    const { ctx } = this, p = this.project(pic.centre);
+    const scale = pic.mpp / metresPerPixel(pic.centre.lat, this.zoom);
+    ctx.save();
+    ctx.translate(p.x, p.y);
+    ctx.rotate((pic.up - this.bearing) * RAD);
+    ctx.scale(scale, scale);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(pic.img, -pic.w / 2, -pic.h / 2, pic.w, pic.h);
+    ctx.restore();
   }
 
   _bind() {

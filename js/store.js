@@ -22,6 +22,7 @@ export function save(key, value) {
 
 export const DEFAULT_SETTINGS = {
   units: 'yd',          // 'yd' | 'm'
+  holePictures: true,   // the drawn picture of each hole is its map; the photo below only shows around it
   imagery: 'best',      // 'best' | 'naipca' | 'usgs' | 'custom' | 'none'
   esriKey: '',          // optional: unlocks Esri World Imagery under 'best'
   layer: 'shade',       // terrain layer over the photo: 'shade' | 'slope' | 'off'

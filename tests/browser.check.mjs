@@ -8,20 +8,36 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
-import { makeFixture, along1 } from './fixture.mjs';
+import { makeFixture, along1, right1, PIC1, PIC2, PIC4, PIC4_MARK, PIC_BASE, MARKS, markPoint, OUT_POND } from './fixture.mjs';
+import { toPicture } from '../js/holemaps.js';
 
 const require = createRequire(import.meta.url);
-const TOOLS = '/opt/npm-tools/node_modules/';
+// Where Playwright and sharp are installed, and which Chrome to drive. Set GOLF_TEST_TOOLS
+// (a node_modules folder) and GOLF_TEST_CHROME to suit the computer.
+const TOOLS = (process.env.GOLF_TEST_TOOLS || '/opt/npm-tools/node_modules').replace(/\/?$/, '/');
+const CHROME = process.env.GOLF_TEST_CHROME
+  || (process.platform === 'darwin' ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' : '/usr/bin/google-chrome');
 const { chromium } = await import(TOOLS + 'playwright/index.mjs');
 const sharp = require(TOOLS + 'sharp');
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const OUT = path.join(ROOT, 'tests', 'shots');
 fs.mkdirSync(OUT, { recursive: true });
-const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.png': 'image/png', '.webmanifest': 'application/manifest+json' };
+const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.png': 'image/png', '.jpg': 'image/jpeg', '.woff': 'font/woff', '.webmanifest': 'application/manifest+json' };
 
+// The "second phone" checks get their pictures from this server itself, not from a stand-in reply,
+// so a picture can stop arriving part-way through, as it does when a phone signal drops.
+const signal = { cut: new Set(), down: false, asked: [], picture: null };
 const server = http.createServer((req, res) => {
   let p = decodeURIComponent(new URL(req.url, 'http://x').pathname);
+  if (p.startsWith('/courses/phone2/')) {
+    signal.asked.push(req.url);
+    if (signal.down) return req.socket.destroy();
+    res.writeHead(200, { 'Content-Type': 'image/png', 'Content-Length': signal.picture.length, 'Cache-Control': 'no-store' });
+    if (!signal.cut.has(path.basename(p))) return res.end(signal.picture);
+    res.write(signal.picture.subarray(0, signal.picture.length >> 1));
+    return setTimeout(() => res.destroy(), 60);
+  }
   if (p.endsWith('/')) p += 'index.html';
   const file = path.join(ROOT, p);
   if (!file.startsWith(ROOT) || !fs.existsSync(file)) { res.writeHead(404); return res.end('not found'); }
@@ -43,7 +59,7 @@ async function fakeTile(z, x, y) {
   return tileCache.get(key);
 }
 
-const browser = await chromium.launch({ executablePath: '/usr/bin/google-chrome', args: ['--no-sandbox'] });
+const browser = await chromium.launch({ executablePath: CHROME, args: ['--no-sandbox'] });
 const here = along1(226); // 150 m short of the middle of green 1
 const ctx = await browser.newContext({
   viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, hasTouch: true, isMobile: true,
@@ -76,6 +92,83 @@ await page.route('https://overpass-api.de/**', (route) => {
   route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(makeFixture()) });
 });
 
+// Hole maps: a made-up picture of hole 1 with two coloured marks at known spots on the ground.
+// Hole 2's "picture" is a web page that claims to be fine, as a broken server might send.
+const CREDIT = 'Hole pictures: USDA NAIP 2022 photo, USGS 3DEP terrain';
+const discs = MARKS.map((m) => { const q = toPicture(PIC1, markPoint(m)); return `<circle cx="${q.x}" cy="${q.y}" r="${6 / PIC1.mpp}" fill="${m.colour}"/>`; }).join('');
+const picture = (pic, marks) => sharp(Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${pic.w}" height="${pic.h}"><rect width="100%" height="100%" fill="${PIC_BASE}"/>${marks}</svg>`)).png().toBuffer();
+const pic1Png = await picture(PIC1, discs);
+const pic4Png = await picture(PIC4, `<circle cx="${PIC4.w / 2}" cy="${PIC4.h / 2}" r="16" fill="${PIC4_MARK}"/>`);
+signal.picture = pic4Png;
+let pictureRequests = 0;
+let indexDelay = 0; // milliseconds the list of pictures takes to arrive: a weak signal
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+await page.route('**/courses/redwood-canyon.holemaps.json', async (route) => {
+  await wait(indexDelay);
+  await route.fulfill({
+    status: 200, contentType: 'application/json',
+    body: JSON.stringify({ version: 't1', folder: 'test/holes/', credit: CREDIT, covers: ['naipca', 'shade', 'slope'], holes: [PIC1, PIC2, PIC4] }),
+  }).catch(() => {}); // the page may have gone by the time a slow reply is ready
+});
+await page.route('**/courses/test/holes/hole-01.png*', (route) => { pictureRequests++; route.fulfill({ status: 200, contentType: 'image/png', body: pic1Png }); });
+await page.route('**/courses/test/holes/hole-02.png*', (route) => route.fulfill({ status: 200, contentType: 'text/html', body: '<!doctype html><title>Golf GPS</title>' }));
+await page.route('**/courses/test/holes/hole-04.png*', (route) => route.fulfill({ status: 200, contentType: 'image/png', body: pic4Png }));
+
+// Reading colours back out of a screenshot (taken at 2x).
+const rgb = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+const grab = async () => sharp(await page.screenshot()).raw().toBuffer({ resolveWithObject: true });
+function centroid(png, hex, tol = 14) { // middle of everything in that colour; throws when there is hardly any
+  const want = rgb(hex), { data, info } = png;
+  let n = 0, sx = 0, sy = 0;
+  for (let y = 0; y < info.height; y++) for (let x = 0; x < info.width; x++) {
+    const i = (y * info.width + x) * info.channels;
+    if (Math.abs(data[i] - want[0]) <= tol && Math.abs(data[i + 1] - want[1]) <= tol && Math.abs(data[i + 2] - want[2]) <= tol) { n++; sx += x; sy += y; }
+  }
+  if (n < 30) throw new Error(`hardly any ${hex} on screen (${n} pixels)`);
+  return { x: sx / n, y: sy / n, n };
+}
+
+const colourAt = (png, p) => { const i = (Math.round(p.y) * png.info.width + Math.round(p.x)) * png.info.channels; return [...png.data.subarray(i, i + 3)]; };
+// Given two spots found on screen and where they are on hole 1 (metres from the tee, and right
+// of the hole line), returns a function giving the screen spot of any other place on the hole.
+function frame(s1, g1, s2, g2) {
+  const dz = { re: g1.right - g2.right, im: g1.along - g2.along }, dw = { re: s1.x - s2.x, im: -(s1.y - s2.y) };
+  const d = dz.re ** 2 + dz.im ** 2, c = { re: (dw.re * dz.re + dw.im * dz.im) / d, im: (dw.im * dz.re - dw.re * dz.im) / d };
+  const at = (along, right) => { const z = { re: right - g2.right, im: along - g2.along }; return { x: s2.x + c.re * z.re - c.im * z.im, y: s2.y - (c.re * z.im + c.im * z.re) }; };
+  at.perM = Math.hypot(c.re, c.im);
+  return at;
+}
+// The app's own GPS dot and the foot of its flag, for a golfer `along` metres down hole 1.
+function fromDotAndFlag(png, along) {
+  const dot = centroid(png, '#2f8cff'), yellow = centroid(png, '#ffd43b');
+  return frame(dot, { along, right: 0 }, { x: yellow.x - 4.33 * 2, y: yellow.y + 15 * 2 }, { along: 376, right: 0 });
+}
+function ringShare(png, centre, radius, hex, from = 0, to = 360) { // how much of an arc of a ring has that colour on it
+  const want = rgb(hex);
+  let hit = 0, all = 0;
+  for (let a = from; a < to; a += 6) {
+    all++;
+    for (let r = radius - 5; r <= radius + 5; r++) {
+      const c = colourAt(png, { x: centre.x + r * Math.cos(a * Math.PI / 180), y: centre.y + r * Math.sin(a * Math.PI / 180) });
+      if (c.every((v, i) => Math.abs(v - want[i]) <= 45)) { hit++; break; }
+    }
+  }
+  return hit / all;
+}
+async function setHolePictures(on) {
+  await page.click('[data-act="menu"]');
+  await page.click('#sheet [data-act="settings"]');
+  await page.setChecked('[data-set="holePictures"]', on);
+  await page.click('#sheet [data-act="closeSheet"]');
+}
+
+async function seen(hex, ms = 4000) { // wait until something in that colour has been drawn
+  for (const until = Date.now() + ms; ;) {
+    try { return centroid(await grab(), hex); } catch (e) { if (Date.now() > until) throw e; }
+    await page.waitForTimeout(150);
+  }
+}
+
 const shot = (name) => page.screenshot({ path: path.join(OUT, name + '.png') });
 const text = (sel) => page.locator(sel).innerText();
 const results = [];
@@ -88,9 +181,11 @@ assert.match(await text('#home'), /Redwood Canyon\s+Golf Course/i);
 assert.match(await text('#home'), /5,801/);
 assert.match(await text('#home'), /not on this phone yet/);
 await page.evaluate(() => document.fonts.ready);
+await page.waitForFunction(() => /Hole maps: 2 of 3 saved on this phone\. Open the app with a signal to save the rest\./.test(document.querySelector('#home').innerText));
 await page.waitForTimeout(300);
 await shot('1-home');
 ok('home shows the course, the three tees and that the map is not downloaded');
+ok('hole maps: the two real pictures are saved by themselves; a web page pretending to be a picture is not counted');
 
 await page.click('[data-act="pickTee"][data-id="white"]');
 assert.equal(await page.getAttribute('[data-act="pickTee"][data-id="white"]', 'aria-pressed'), 'true');
@@ -123,9 +218,26 @@ assert.match(await text('#tools'), /Terrain: shading/i);
 await shot('2-hole-live');
 ok('start round downloads the map; live yardages 151 / 164 / 177 from 150 m out; bunker 137/148; creek behind is dropped');
 
+// The picture is where the ground is: find the app's own GPS dot and flag in a screenshot,
+// work out where each mark in the picture must appear, and look for it there.
+{
+  const png = await grab();
+  const dot = centroid(png, '#2f8cff'), flagYellow = centroid(png, '#ffd43b');
+  const flag = { x: flagYellow.x - 4.33 * 2, y: flagYellow.y + 15 * 2 }; // the base of the pole
+  const perM = Math.hypot(flag.x - dot.x, flag.y - dot.y) / 150;
+  const ux = (flag.x - dot.x) / (150 * perM), uy = (flag.y - dot.y) / (150 * perM);
+  for (const m of MARKS) {
+    const a = m.along - 226;
+    const want = { x: dot.x + perM * (a * ux - m.right * uy), y: dot.y + perM * (a * uy + m.right * ux) };
+    const got = centroid(png, m.colour);
+    assert.ok(Math.hypot(got.x - want.x, got.y - want.y) <= 4, `${m.colour} mark is at ${got.x.toFixed(1)}, ${got.y.toFixed(1)}; expected ${want.x.toFixed(1)}, ${want.y.toFixed(1)}`);
+  }
+}
+ok('the hole picture sits where the ground is: both marks land within 2 px, on the correct sides');
+
 await page.click('[data-act="menu"]'); await shot('2c-menu');
 await page.click('#sheet [data-act="courseMap"]');
-assert.match(await text('#sheet'), /3 holes, 2 greens, 1 bunkers, 1 ponds/);
+assert.match(await text('#sheet'), /3 holes, 2 greens, 2 bunkers, 2 ponds/);
 assert.match(await text('#sheet'), /Missing holes: 4, 5/);
 await page.click('#sheet [data-act="closeSheet"]');
 ok('course map report says what was found and what is missing');
@@ -153,6 +265,51 @@ await page.waitForTimeout(1800);
 await shot('5-hole-closer');
 ok('shot tracking: two taps per shot; 74 m between marks reads 81 yd with the club attached');
 
+// 76 m out the bunker beside the green is big on screen. The picture already shows it and the green.
+{
+  const png = await grab(), at = fromDotAndFlag(png, 300);
+  // one credit for the picture; the photo and shading around it are from the same two sources and are not named again
+  assert.equal((await text('#credit')).replace(/\s+/g, ' '), 'Hole pictures: USDA NAIP 2022 photo, USGS 3DEP terrain Shapes © OpenStreetMap contributors');
+  assert.deepEqual(colourAt(png, at(357.5, -20)), rgb(PIC_BASE), 'no sand shape over a bunker the picture already shows');
+  assert.deepEqual(colourAt(png, at(370, -6)), rgb(PIC_BASE), 'no white wash over a green the picture already shows');
+  assert.ok(ringShare(png, at(376, 0), 12 * at.perM, '#ffffff', 150, 250) < 0.2, 'no outline round a green the picture already shows'); // its left side: clear of the flag and the line of play
+}
+ok('on a hole picture the app does not draw its own bunker and green shapes over the drawn ones');
+
+// The map fetches nothing for ground the hole picture covers, or that sits behind the top bar and
+// bottom panel. Checked on the map by itself, counting the photo squares it asks for.
+{
+  const probe = await ctx.newPage();
+  await probe.route('**/__map.html', (route) => route.fulfill({ contentType: 'text/html', body: '<!doctype html><canvas id="c" style="display:block;width:390px;height:844px"></canvas>' }));
+  await probe.goto('http://127.0.0.1:8765/__map.html');
+  const asked = await probe.evaluate(async (pic) => {
+    const { MapView } = await import('/js/mapview.js');
+    const urls = [];
+    const source = { id: 'probe', maxNative: 18, url: (z, x, y) => { urls.push(`${z}/${x}/${y}`); return 'data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw=='; } };
+    const map = new MapView(document.querySelector('#c'), { center: pic.centre, zoom: 17, source });
+    const count = async ({ zoom, picture, inset }) => {
+      map.tiles.clear(); urls.length = 0;
+      map.inset = inset; map.setPicture(picture); map.setView({ zoom });
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      return urls.length;
+    };
+    const none = { top: 0, bottom: 0 }, panels = { top: 110, bottom: 330 };
+    return {
+      wide: await count({ zoom: 17, picture: null, inset: none }),                  // 367 m x 795 m of ground on screen
+      widePanels: await count({ zoom: 17, picture: null, inset: { top: 400, bottom: 400 } }),
+      wideAround: await count({ zoom: 17, picture: { ...pic, img: null }, inset: panels }),   // far wider than the 160 m picture
+      close: await count({ zoom: 20, picture: null, inset: panels }),               // 46 m x 47 m, all of it inside the picture
+      closeCovered: await count({ zoom: 20, picture: { ...pic, img: null }, inset: panels }),
+    };
+  }, PIC1);
+  await probe.close();
+  assert.ok(asked.wide > 4 && asked.close > 0, `photo squares are fetched for bare ground: ${JSON.stringify(asked)}`);
+  assert.ok(asked.widePanels < asked.wide, `none are fetched for ground behind the panels: ${JSON.stringify(asked)}`);
+  assert.ok(asked.wideAround > 0, `they are still fetched around a picture that does not fill the map: ${JSON.stringify(asked)}`);
+  assert.equal(asked.closeCovered, 0, `none are fetched where the picture fills the map: ${JSON.stringify(asked)}`);
+}
+ok('no photo is fetched for ground the hole picture covers or the panels hide; it still is around a picture');
+
 // Score the hole: par 4, tap 5, fairway hit, default 2 putts.
 await page.click('[data-act="score"]');
 await page.click('[data-act="pick"][data-f="strokes"][data-v="5"]');
@@ -162,6 +319,8 @@ await page.click('[data-act="saveScore"]');
 await page.waitForFunction(() => document.querySelector('.marker .num')?.innerText === '2');
 assert.match(await flat('#top .run'), /\+1 thru 1/i);
 assert.match(await flat('#top'), /Par 4 Yards 366 Handicap 7/i);
+assert.match(await text('#credit'), /USDA NAIP 2022, via CDFW/);   // hole 2 has no usable picture, so it is the old map
+assert.doesNotMatch(await text('#credit'), /Hole pictures/);
 await page.waitForTimeout(300);
 await shot('7-hole-2');
 ok('scoring: 5 on a par 4 shows +1 thru 1 and moves to hole 2');
@@ -184,8 +343,11 @@ await page.click('[data-act="next"]');
 await page.waitForFunction(() => document.querySelector('.marker .num')?.innerText === '4');
 assert.equal(await text('#yard .pin .num'), '–');
 assert.match(await text('#banner'), /No map for this hole yet/);
+const mark4 = await seen(PIC4_MARK);
+assert.ok(Math.abs(mark4.x - 390) <= 40, `an unmapped hole is framed on its picture: the mark at its middle is at x ${mark4.x.toFixed(0)} of 780`);
 await shot('9-hole-without-map');
 ok('a hole with no map says so instead of showing wrong numbers');
+ok('a hole with a picture but no map is framed on the picture, ready to place the tee and green on it');
 
 // Place tee and green by hand on hole 4, then yardages appear.
 await page.click('[data-act="menu"]');
@@ -209,6 +371,36 @@ await page.check('[data-set="preview"]');
 await page.click('#sheet [data-act="closeSheet"]');
 assert.match(await text('#note'), /Measured from the tee/);
 assert.equal(await text('#yard .pin .num'), '411');      // 376 m: the full hole
+
+// From the tee the whole hole is on screen, pond included. Places are found from the picture's two marks.
+const fromMarks = (png) => frame(centroid(png, MARKS[0].colour), MARKS[0], centroid(png, MARKS[1].colour), MARKS[1]);
+{
+  await seen(MARKS[0].colour);
+  const png = await grab(), at = fromMarks(png);
+  assert.deepEqual(colourAt(png, at(158, 30)), rgb(PIC_BASE), 'no blue shape over a pond the picture already shows');
+  assert.ok(ringShare(png, at(150, 30), 15 * at.perM, '#b3261e', 200, 340) >= 0.8, 'the red penalty line round the pond is still drawn');
+  ok('on a hole picture the red line round water stays, without the blue shape');
+
+  // The second bunker and the second pond reach off the edge of the picture, which cannot be showing all of them.
+  const sand = colourAt(png, at(376 + 44.5 * Math.cos(78 * Math.PI / 180), -44.5 * Math.sin(78 * Math.PI / 180)));
+  assert.ok(sand[0] > 120 && sand[0] - sand[2] > 25, `a bunker off the edge of the picture still has its sand shape, got ${sand}`);
+  const water = colourAt(png, at(OUT_POND.along, OUT_POND.right));
+  assert.ok(water[2] >= 100 && water[2] - water[0] > 40, `a pond that reaches off the edge of the picture still has its blue shape, got ${water}`);
+  assert.ok(ringShare(png, at(OUT_POND.along, OUT_POND.right), OUT_POND.radius * at.perM, '#b3261e', 100, 260) >= 0.8, 'and its red penalty line');
+  ok('a bunker and a pond that reach off the edge of the picture are still drawn the app\'s own way');
+
+  await setHolePictures(false);
+  await page.waitForTimeout(300);
+  const off = await grab();
+  assert.throws(() => centroid(off, MARKS[0].colour), /hardly any/);
+  assert.doesNotMatch(await text('#credit'), /Hole pictures/);
+  assert.match(await text('#credit'), /USDA NAIP 2022, via CDFW/);
+  assert.ok(colourAt(off, at(158, 30))[2] >= 100, 'the pond is drawn the old way again, with its blue shape');
+  assert.ok(ringShare(off, at(376, 0), 12 * at.perM, '#ffffff', 150, 250) >= 0.8, 'the green has its white outline again');
+  await setHolePictures(true);
+  await seen(MARKS[0].colour);
+  ok('hole pictures can be switched off and on in Settings; off is the old map');
+}
 await page.click('[data-act="placeMe"]');
 await page.mouse.click(170, 480);
 assert.match(await text('#note'), /Measured from your marker/);
@@ -217,6 +409,12 @@ await shot('11-preview-mode');
 ok('preview mode: from the tee reads 411, then follows a hand-placed marker');
 
 // Everything survives a reload; starting over an open round needs a second tap.
+// Cut the network for hole 1's picture first: on the fresh page it can only come from the phone's own store.
+// And make the list of pictures take 6 seconds, as on one bar of signal: the saved picture must not wait for it.
+let blocked = 0;
+await page.route('**/courses/test/holes/hole-01.png*', (route) => { blocked++; route.abort(); });
+indexDelay = 6000;
+const reloaded = Date.now();
 await page.reload();
 await page.waitForSelector('[data-act="resume"]');
 assert.match(await text('#home'), /Resume round, hole 1/i);
@@ -224,6 +422,12 @@ assert.match(await text('#home'), /Includes your edits/);
 await page.click('[data-act="start"]');
 assert.match(await text('[data-act="start"]'), /Tap again to end the round in progress/i);
 await page.click('[data-act="resume"]');
+await seen(MARKS[0].colour, 2500);
+assert.ok(Date.now() - reloaded < 5000, 'the saved picture shows before the slow list of pictures has arrived');
+indexDelay = 0;
+assert.equal(blocked, 0, 'a saved picture is read from the phone without asking the network');
+assert.equal(pictureRequests, 1, 'the picture was downloaded exactly once in the whole run');
+ok('after a reload with the network cut for it and a 6 second wait for the list, the saved hole picture shows at once; it was only ever downloaded once');
 await page.click('[data-act="menu"]');
 await page.click('#sheet [data-act="scorecard"]');
 assert.match(await flat('#sheet'), /\+1 thru 1/i);
@@ -232,6 +436,80 @@ await page.waitForSelector('[data-act="viewRound"]');
 await page.waitForTimeout(2800);
 await shot('12-home-after-round');
 ok('round, course map and edits survive a reload; ending a round in progress asks twice; finishing files it');
+
+// ---------- a second phone: saving the pictures on a bad signal ----------
+// Four pictures, served by this script's own server so a reply can be cut off part-way.
+const p2Hole = (n, v) => ({ ...PIC4, n, file: `hole-0${n}.png`, v });
+let p2Index = { version: 'p1', folder: 'phone2/', credit: CREDIT, covers: [], holes: [1, 2, 3, 4].map((n) => p2Hole(n, 'a')) };
+let p2Delay = 0;
+async function phone(init) {
+  const c = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+  if (init) await c.addInitScript(init);
+  await c.route('**/courses/redwood-canyon.holemaps.json', async (route) => {
+    await wait(p2Delay);
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(p2Index) }).catch(() => {});
+  });
+  const pg = await c.newPage();
+  pg.on('pageerror', (e) => problems.push('pageerror (second phone): ' + e.message));
+  return pg;
+}
+const homeSays = (pg, re, ms = 5000) => pg.waitForFunction((src) => new RegExp(src).test(document.querySelector('#home')?.innerText || ''), re.source, { timeout: ms });
+const stored = (pg) => pg.evaluate(async () => (await (await caches.open('golf-gps-holes')).keys()).map((r) => r.url.split('/courses/')[1]).sort());
+const online = (pg) => pg.evaluate(() => window.dispatchEvent(new Event('online')));
+{
+  const p2 = await phone();
+  signal.cut.add('hole-02.png');
+  await p2.goto('http://127.0.0.1:8765/');
+  await homeSays(p2, /Hole maps: 3 of 4 saved on this phone\. Open the app with a signal to save the rest\./);
+  assert.doesNotMatch(await p2.locator('#home').innerText(), /could not be saved/);
+  signal.cut.clear();
+  await online(p2);
+  await homeSays(p2, /Hole maps: 4 of 4 saved on this phone\./);
+  ok('a signal that drops part-way through a picture: the rest are kept, the app says how many, and it finishes on the next signal');
+
+  // One bar of signal: the list of pictures takes 5 seconds. What is on the phone is known at once.
+  p2Delay = 5000;
+  await p2.reload();
+  await homeSays(p2, /Hole maps: 4 of 4 saved on this phone\./, 2000);
+  p2Delay = 0;
+  ok('on a slow signal the app knows at once which pictures are on the phone');
+
+  // New pictures are published for holes 1 and 2, and the phone cannot reach them. The saved set must stay.
+  p2Index = { ...p2Index, version: 'p2', holes: [p2Hole(1, 'b'), p2Hole(2, 'b'), p2Hole(3, 'a'), p2Hole(4, 'a')] };
+  signal.down = true;
+  await p2.reload();
+  await homeSays(p2, /Hole maps: 4 of 4 saved on this phone\./, 2000);
+  await p2.waitForTimeout(1500);
+  assert.match(await p2.locator('#home').innerText(), /Hole maps: 4 of 4 saved on this phone\./);
+  assert.deepEqual(await stored(p2), [1, 2, 3, 4].map((n) => `phone2/hole-0${n}.png?v=a`), 'the old pictures are all still on the phone');
+  // With a signal again it takes the two new pictures, and only then lets the two old ones go.
+  signal.down = false; signal.asked.length = 0;
+  await online(p2);
+  await p2.waitForFunction(async () => (await (await caches.open('golf-gps-holes')).keys()).filter((r) => r.url.endsWith('v=b')).length === 2, null, { timeout: 5000 });
+  await p2.waitForTimeout(400);
+  assert.deepEqual(await stored(p2), ['phone2/hole-01.png?v=b', 'phone2/hole-02.png?v=b', 'phone2/hole-03.png?v=a', 'phone2/hole-04.png?v=a']);
+  assert.equal(signal.asked.length, 2, 'only the two pictures that changed were downloaded');
+  assert.match(await p2.locator('#home').innerText(), /Hole maps: 4 of 4 saved on this phone\./);
+  ok('new pictures never cost the phone its saved ones: they are fetched beside the old set, which goes only once they are in');
+  await p2.context().close();
+}
+{
+  // A phone that is full: saving is refused. The app says so once and does not keep downloading.
+  p2Index = { version: 'p1', folder: 'phone2/', credit: CREDIT, covers: [], holes: [1, 2, 3, 4].map((n) => p2Hole(n, 'a')) };
+  signal.asked.length = 0;
+  const p3 = await phone(() => { Cache.prototype.put = () => Promise.reject(new DOMException('no room', 'QuotaExceededError')); });
+  await p3.goto('http://127.0.0.1:8765/');
+  await homeSays(p3, /Hole maps could not be saved on this phone, so they need a signal\./);
+  await p3.waitForTimeout(800);
+  assert.equal(signal.asked.length, 1, 'after the phone refuses one picture the app stops downloading the rest');
+  await p3.context().close();
+  // A phone that will not open a store at all, as some private modes do.
+  const p4 = await phone(() => { CacheStorage.prototype.open = () => Promise.reject(new DOMException('not allowed', 'SecurityError')); });
+  await p4.goto('http://127.0.0.1:8765/');
+  await homeSays(p4, /Hole maps could not be saved on this phone, so they need a signal\./);
+  await p4.context().close();
+  ok('a phone that is full, or will not keep anything, is told the pictures need a signal, and is not made to download them over and over');
+}
 
 await browser.close();
 server.close();

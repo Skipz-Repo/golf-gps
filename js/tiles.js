@@ -34,6 +34,7 @@ export const SOURCES = {
 export const OVERLAYS = {
   shade: {
     id: 'shade', label: 'shading', maxNative: 17, blend: 'soft-light', alpha: 0.8,
+    underPicture: true, // the hole pictures are already shaded, so this shows only around them
     credit: 'Terrain: USGS 3DEP', url: (z, x, y) => exportUrl(DEM, z, x, y, 256, rule('Hillshade Gray')),
   },
   slope: {
