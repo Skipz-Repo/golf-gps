@@ -15,7 +15,7 @@
 // Not kept here: aerial photo tiles, and the hole pictures with their index,
 // which the page looks after itself (js/holemaps.js) in a store of its own
 // that this file must leave alone.
-const STAMP = 'f847fa131738';
+const STAMP = '993590297b35';
 const CACHE = 'golf-gps-' + STAMP;
 const HOLES = 'golf-gps-holes';
 const SHELL = [

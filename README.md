@@ -192,7 +192,14 @@ into the part of the map left of the cards, so from the tee it is drawn up to
 names of the hazards ahead, and the hole's handicap, moved into the hole's
 menu. A stroke counter (+ after each shot) was built with it and taken out
 again the same day, before anything was published: its owner logs the score
-at the end of the hole.
+at the end of the hole. Checked in desktop Chrome at iPhone size on the real
+course data (all 18 holes from the tee, from 120 m short and in the Green
+view; two smaller screen sizes; with the photo servers cut off; a hole
+scored), in the iPhone Simulator's Safari (the hole screen, the Score sheet,
+saving and moving on), and on the published address with the network cut
+(all 18 holes). An independent review then walked every hole in 5 m steps at
+four screen sizes; after it, labels on the map keep off the cards and the
+menu button themselves instead of the whole strip down the right.
 
 Not yet checked: the course map download against the real Redwood Canyon data
 in OpenStreetMap; real GPS on the course; on a real iPhone, whether Safari
@@ -251,8 +258,10 @@ Course shapes are © OpenStreetMap contributors (ODbL).
 3. Drawn outlines, yardage labels, the flag and the GPS dot. A label that would
    lie on top of a nearer hazard's label is left off the map; the hole's menu
    still lists that hazard. A label that would be cut by the edge of the map,
-   or lie under the cards or the menu button, is moved sideways until it is
-   whole.
+   or lie under a card, is moved sideways until it is whole; one that would
+   lie on the menu button is moved down below it. Between the yardage card
+   and the buttons the map is open right across, and a label there stays on
+   its hazard.
 4. The Green view. The Green button on the hole screen (shown when the course
    has a slope file with that hole in it) closes the map in on the green,
    turned the way the hole is played, and draws it coloured by height: blue

@@ -200,13 +200,17 @@ export function angleDiff(a, b) {
   return ((a - b + 540) % 360) - 180;
 }
 
-// A label (a box given by its middle and its size) moved sideways, and only as far as it must be, so that all of
-// it lies between `room.left` and `room.right` and none of it lies on `avoid` (a box to keep off, at the left).
-export function keepIn(box, room, avoid = null, gap = 6) {
+// A label (a box given by its middle and its size) kept whole and in the open, moved only as far as it must be:
+// sideways until all of it lies between `room.left` and `room.right`; then to the left of any of `over.cards`
+// (boxes down the right-hand side) it would lie on; then down below `over.menu` (a box in the top left corner)
+// if it would lie on that. Below the button and not beside it, because beside it is where the flag often is.
+export function keepIn(box, room, over = {}, gap = 6) {
   const half = box.w / 2;
-  let x = Math.min(Math.max(box.x, room.left + gap + half), room.right - gap - half);
-  if (avoid && Math.abs(box.y - avoid.y) < (box.h + avoid.h) / 2 + gap && Math.abs(x - avoid.x) < half + avoid.w / 2 + gap) x = avoid.x + avoid.w / 2 + gap + half;
-  return { ...box, x };
+  const on = (b, x, y) => Math.abs(y - b.y) < (box.h + b.h) / 2 + gap && Math.abs(x - b.x) < half + b.w / 2 + gap;
+  let x = Math.min(Math.max(box.x, room.left + gap + half), room.right - gap - half), y = box.y;
+  for (const card of over.cards || []) if (on(card, x, y)) x = card.x - card.w / 2 - gap - half;
+  if (over.menu && on(over.menu, x, y)) y = over.menu.y + over.menu.h / 2 + gap + box.h / 2;
+  return { ...box, x, y };
 }
 
 // Labels drawn on the map, given most important first as boxes { x, y, w, h } (middle and size,

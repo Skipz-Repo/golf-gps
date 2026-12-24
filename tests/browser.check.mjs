@@ -8,7 +8,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
-import { makeFixture, T2, BRG2, LEN2, along1, right1, PIC1, PIC2, PIC4, PIC4_MARK, PIC_BASE, MARKS, markPoint, OUT_POND, G1, BRG1, madeUpGreen } from './fixture.mjs';
+import { makeFixture, T2, BRG2, LEN2, LEN1, along1, right1, PIC1, PIC2, PIC4, PIC4_MARK, PIC_BASE, MARKS, markPoint, OUT_POND, G1, BRG1, madeUpGreen } from './fixture.mjs';
 import { RAMP, heightColour } from '../js/greens.js';
 import { toPicture } from '../js/holemaps.js';
 import { destination } from '../js/geo.js';
@@ -438,6 +438,12 @@ ok('the Daylight look: white cards, navy type, rounded buttons, figures in DIN, 
     return q;
   };
   for (const [w, h] of [[390, 664], [375, 667], [320, 568], [430, 932]]) { await page.setViewportSize({ width: w, height: h }); await fits(`on a ${w} by ${h} screen`); }
+  // Shorter still (a small phone with Safari's own bars showing), the cards do get smaller, and they still fit.
+  await page.setViewportSize({ width: 320, height: 460 });
+  await page.waitForTimeout(250);
+  const tiny = await boxes(), least = await page.evaluate(() => Math.min(...[...document.querySelectorAll('#side button')].map((el) => el.getBoundingClientRect().height)));
+  assert.ok(tiny.info.t >= tiny.map.t + 6 && tiny.info.b + 6 <= tiny.work.t && tiny.work.b <= 460 - 6, `on a 320 by 460 screen the cards have shrunk to fit: the yardage card runs from ${tiny.info.t.toFixed(0)} to ${tiny.info.b.toFixed(0)}, the buttons from ${tiny.work.t.toFixed(0)} to ${tiny.work.b.toFixed(0)}`);
+  assert.ok(least >= 36, `and the smallest button down the side is still ${least.toFixed(0)} points tall`);
   await page.setViewportSize({ width: 390, height: 844 });
   const notch = await page.addStyleTag({ content: ':root { --st: 47px !important; --sb: 34px !important; }' });
   await page.evaluate(() => window.dispatchEvent(new Event('resize')));
@@ -450,6 +456,23 @@ ok('the Daylight look: white cards, navy type, rounded buttons, figures in DIN, 
   await page.evaluate(() => window.dispatchEvent(new Event('resize')));
   await page.waitForTimeout(600);
   ok('on shorter screens, and with an iPhone\'s clock and home bar, the cards shrink to fit: they never meet, nothing is cut off');
+}
+
+// A hazard beside or beyond the green can have its yardage label just where the menu button is. The label is then
+// drawn below the button, at its own place across the map: not beside the button, where the flag often is. Here:
+// 140 m to the right of the green and level with it, so the green's bunker is beyond the flag and to its left,
+// which is the top left corner of the map.
+{
+  const side = right1(LEN1, 140);
+  await ctx.setGeolocation({ latitude: side.lat, longitude: side.lon, accuracy: 4 });
+  await page.waitForFunction(() => document.querySelector('#yard .pin .num')?.innerText === '153', null, { timeout: 8000 });
+  await page.waitForTimeout(700);
+  await shot('2a-label-below-the-menu-button');
+  const m = (await boxes()).menu, sand = (await labelsOnMap()).filter((l) => l.kind === 'bunker');
+  assert.equal(sand.length, 1, `the bunker beyond the flag has its label on the map: ${JSON.stringify(sand)}`);
+  assert.ok(sand.length && sand[0].left / 2 < m.r - 10 && sand[0].y / 2 - 12.5 >= m.b + 4, `the label is below the menu button and clear of it, not beside it: ${JSON.stringify(sand)}; the button ends ${m.r} across and ${m.b} down`);
+  await onTee(false);
+  ok('a hazard label that would lie on the menu button is drawn just below it');
 }
 
 // The picture is where the ground is: find the app's own GPS dot and flag in a screenshot,
@@ -563,6 +586,13 @@ await page.mouse.click(150, 300);
 await page.waitForSelector('[data-act="clearMeasure"]');
 await shot('3-measure');
 await page.click('[data-act="clearMeasure"]');
+await page.waitForFunction(() => !document.querySelector('[data-act="clearMeasure"]'));
+{ // the small print lies over the bottom left corner of the map: a tap on it is a tap on the map
+  const small = (await boxes()).credit;
+  await page.mouse.click((small.l + small.r) / 2, (small.t + small.b) / 2);
+  assert.ok(await page.waitForSelector('[data-act="clearMeasure"]', { timeout: 3000 }).catch(() => null), 'a tap on the small print in the corner measures to that spot on the map');
+  if (await page.locator('[data-act="clearMeasure"]').count()) await page.click('[data-act="clearMeasure"]');
+}
 ok('tap to measure shows and clears');
 
 // Mark a shot here, pick driver (sheet closes itself), walk 74 m, mark again: first shot = 81 yd.
@@ -830,9 +860,36 @@ ok('scoring: 5 on a par 4 shows +1 thru 1 and moves to hole 2');
   assert.equal(edge.length, 1, `the bunkers off the left edge of the map still have their label on it: ${JSON.stringify(edge)}`);
   const whole = 2 * (29 + await page.evaluate((t) => { const c = document.createElement('canvas').getContext('2d'); c.font = '700 15px "DIN Alternate", "Bahnschrift", "sans-serif-condensed", "Helvetica Neue", Arial, sans-serif'; return c.measureText(t).width; }, near));
   assert.ok(edge[0].left / 2 >= 5 && edge[0].wide > whole - 26, `and it is drawn whole, clear of the edge: "${near}" should be ${whole.toFixed(0)} px wide; white for ${edge[0].wide} px from ${edge[0].left}`);
-  await ctx.setGeolocation({ latitude: next.lat, longitude: next.lon, accuracy: 5 });   // and back to where the golfer was
-  await page.waitForFunction(() => !['335', '112'].includes(document.querySelector('#yard .pin .num')?.innerText));
   ok('a hazard off to the side of the open map still has its yardage label, brought in whole to the nearest edge');
+
+  // ...but only while the app is fitting the hole to the screen. Once the golfer has moved the map themselves, a
+  // label stays on its hazard, on the screen or off it.
+  await page.mouse.move(150, 430); await page.mouse.down(); await page.mouse.move(120, 436, { steps: 4 }); await page.mouse.up();
+  await page.waitForSelector('[data-act="recenter"]');
+  await page.waitForTimeout(400);
+  assert.deepEqual((await labelsOnMap()).filter((l) => l.kind === 'bunker'), [], 'the map has been moved by hand: the bunkers are off its left edge, and so is their label');
+  await page.click('[data-act="recenter"]');
+  await page.waitForFunction(() => !document.querySelector('[data-act="recenter"]'));
+  await page.waitForTimeout(500);
+  assert.equal((await labelsOnMap()).filter((l) => l.kind === 'bunker').length, 1, 'Re-center: the label is brought in to the edge again');
+  ok('on a map the golfer has moved, a label is left on its hazard');
+
+  // Between the yardage card and the buttons the map is open right across to the edge of the screen. A hazard
+  // that shows there keeps its label on it: only a label that would lie on a card is moved clear of the card.
+  // Here: 100 m from the flag and well to the left of the hole's line, so that the pair of bunkers is 25 m and
+  // more to the right of the line to the flag, level with the open map between the cards.
+  const gap = destination(destination(T2, BRG2, 241.7), BRG2 - 90, 76.6);
+  await ctx.setGeolocation({ latitude: gap.lat, longitude: gap.lon, accuracy: 5 });
+  await page.waitForFunction(() => document.querySelector('#yard .pin .num')?.innerText === '109', null, { timeout: 8000 });   // 100 m
+  await page.waitForTimeout(700);
+  await shot('7d-hole-2-label-between-the-cards');
+  const c = await boxes(), open = (await labelsOnMap()).filter((l) => l.kind === 'bunker' && l.y / 2 > c.info.b + 20 && l.y / 2 < c.work.t - 20);
+  assert.ok(open.length >= 1, `a bunker level with the open map between the cards has its label there: ${JSON.stringify(open)} (the card ends at ${c.info.b}, the buttons start at ${c.work.t})`);
+  assert.ok(open.some((l) => l.right / 2 > c.side.l + 12 && l.right / 2 <= 390 - 5), `and the label is on the bunker, right of where the cards start (${c.side.l}), whole: ${JSON.stringify(open)}`);
+  ok('a hazard that shows between the yardage card and the buttons has its label on it');
+
+  await ctx.setGeolocation({ latitude: next.lat, longitude: next.lon, accuracy: 5 });   // and back to where the golfer was
+  await page.waitForFunction(() => !['335', '112', '109'].includes(document.querySelector('#yard .pin .num')?.innerText));
 }
 
 await page.click('[data-act="menu"]');
