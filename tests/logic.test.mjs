@@ -62,6 +62,19 @@ test('distance to a path', () => {
   near(geo.distanceToPath(along1(260), path), 60, 0.05);
 });
 
+test('labels on the map: one that would be cut by the edge, or lie under the cards or the menu button, is moved sideways until it is whole', () => {
+  const box = (x, y, w = 60, h = 26) => ({ x, y, w, h });   // its middle and its size
+  const room = { left: 0, right: 290 }, menu = { x: 34, y: 32, w: 48, h: 48 };
+  assert.deepEqual(geo.keepIn(box(150, 300), room, menu), box(150, 300), 'a label with room round it stays on its hazard');
+  assert.equal(geo.keepIn(box(-8, 300), room, menu).x, 36, 'half off the left edge: moved in, 6 px clear of the edge');
+  assert.equal(geo.keepIn(box(320, 300), room, menu).x, 254, 'under the cards: moved back, 6 px clear of them');
+  assert.equal(geo.keepIn(box(320, 300), room, menu).y, 300, 'only ever sideways: it stays level with its hazard');
+  assert.equal(geo.keepIn(box(40, 40), room, menu).x, 94, 'on the menu button: moved to the right of it, 6 px clear');
+  assert.equal(geo.keepIn(box(-8, 50), room, menu).x, 94, 'off the edge and level with the menu button: brought in, then moved off the button');
+  assert.equal(geo.keepIn(box(40, 80), room, menu).x, 40, 'just below the menu button: left where it is');
+  assert.equal(geo.keepIn(box(40, 40), room).x, 40, 'with no button to keep off, only the edges count');
+});
+
 test('labels on the map: one that would lie on a nearer hazard\'s label is left out', () => {
   const box = (x, y, w = 60, h = 26) => ({ x, y, w, h });   // its middle and its size
   assert.deepEqual(geo.apart([box(100, 100), box(130, 110), box(100, 140), box(300, 100)]), [0, 2, 3]);

@@ -181,13 +181,27 @@ checks on the typefaces test the faces asked for, not the face drawn; with
 the map fitted for a tall bottom panel it stays a little smaller than it
 could be until the golfer has walked 6 m.
 
+The hole screen was rebuilt on 2026-12-24: the map is the whole screen, and
+what used to be the top bar and the bottom panel are white cards down the
+right edge (hole, par and yards; Back, Middle and Front at the top; Green,
+Mark shot, Score and the previous and next hole at the bottom), with the menu
+as a round button top left. Score is the one navy button: a hole's score is
+entered once, on its sheet, when the hole is finished. The hole is fitted
+into the part of the map left of the cards, so from the tee it is drawn up to
+1.9 times as long as before. The cards shrink on a very short screen. The
+names of the hazards ahead, and the hole's handicap, moved into the hole's
+menu. A stroke counter (+ after each shot) was built with it and taken out
+again the same day, before anything was published: its owner logs the score
+at the end of the hole.
+
 Not yet checked: the course map download against the real Redwood Canyon data
 in OpenStreetMap; real GPS on the course; on a real iPhone, whether Safari
 keeps the saved hole pictures and the app's own files, how sharp the pictures
 look there, and the app opened from the home-screen icon, which keeps its own
 storage. The slope maps have not been compared with the greens on the course;
 the flag on the map is the middle of the mapped green, not where the hole is
-cut that day. When this was written the Daylight look had not been tried on
+cut that day. The rebuilt hole screen has not been seen on a real phone, or
+opened from the home-screen icon. When this was written the Daylight look had not been tried on
 the live https address or on a real phone, on a phone without DIN Alternate
 and Avenir Next, or on a screen 320 points wide.
 
@@ -235,8 +249,10 @@ Course shapes are © OpenStreetMap contributors (ODbL).
    slope colours. "Terrain over the photo" in Settings chooses between them, or
    turns it off.
 3. Drawn outlines, yardage labels, the flag and the GPS dot. A label that would
-   lie on top of a nearer hazard's label is left off the map; the panel below
-   still lists that hazard.
+   lie on top of a nearer hazard's label is left off the map; the hole's menu
+   still lists that hazard. A label that would be cut by the edge of the map,
+   or lie under the cards or the menu button, is moved sideways until it is
+   whole.
 4. The Green view. The Green button on the hole screen (shown when the course
    has a slope file with that hole in it) closes the map in on the green,
    turned the way the hole is played, and draws it coloured by height: blue
@@ -244,8 +260,8 @@ Course shapes are © OpenStreetMap contributors (ODbL).
    the highest, with a white arrow every 3 m pointing downhill, longer where
    steeper, and a fine line every 5 cm of height. The colours run from the
    lowest to the highest point of each green, so they show which way it
-   falls, not how much: the arrows, the lines and the words do that. The
-   bottom panel shows the key (Low to High) and a line such as "High back, low
+   falls, not how much: the arrows, the lines and the words do that. A card
+   at the bottom left shows the key (Low to High) and a line such as "High back, low
    front: 1.7 ft of fall." Tap Green again, or change hole, to go back. The
    pale disc that shows how sure the GPS is becomes a white ring there, so it
    does not tint the colours under it. The

@@ -12,11 +12,15 @@
    Avenir Next, in ordinary sentence case. Both are already on every iPhone,
    so there is no font file to fetch; other phones fall back to their own
    narrow and plain faces.
-   Shape: everything you press is rounded and filled, never outlined. Panels
-   are white sheets with rounded top corners. Map buttons are round and float.
-   Layout: unchanged from the first version, so nothing has moved under the
-   thumb: hole and score across the top, the map, then one white panel with
-   the three yardages and the two actions.
+   Shape: everything you press is rounded and filled, never outlined. Sheets
+   are white with rounded top corners. Map buttons are round and float.
+   Layout: on the hole screen the map is the whole screen. What is read and
+   what is pressed float over it in white cards down the right-hand side, so
+   the hole itself has the full height: the hole and its three yardages at
+   the top (back, middle, front, stacked as they lie on the map), and under
+   the thumb Green, Mark shot, Score (the one navy button: every hole ends
+   with it) and the hole arrows. The hole is fitted into the room to the left of them. Bottom
+   left, out of the way: the map's own buttons, and the Green view's key.
    Spend the boldness once: the distance to the middle of the green. */
 
 :root {
@@ -83,59 +87,65 @@ svg { display: block; }
 #home .quiet { margin: 0 2px; }
 .foot { display: flex; justify-content: center; gap: 30px; margin-top: 22px; }
 
-/* Play: the map, a white bar above and a white panel below */
-#map { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; display: block; background: #e6eae4; }
-#top { position: absolute; left: 0; right: 0; top: 0; display: grid; grid-template-columns: 44px 48px 1fr auto; align-items: center; gap: 10px;
-  padding: calc(var(--st) + 8px) calc(var(--sr) + 16px) 10px calc(var(--sl) + 8px); background: var(--white); color: var(--navy); box-shadow: 0 1px 0 var(--line), 0 6px 16px rgba(14, 34, 56, 0.08); }
-.icon { width: 44px; height: 44px; display: grid; place-items: center; border-radius: 50%; }
-/* The hole number, on a chip in the colour of the tees being played */
-.marker { width: 48px; height: 48px; display: grid; place-items: center; border-radius: 14px; background: var(--tee); color: var(--tee-ink); box-shadow: inset 0 0 0 1px rgba(14, 34, 56, 0.14); }
-.marker .num { font-size: 29px; line-height: 1; }
-.facts { display: grid; min-width: 0; }
-.facts b { font: 700 19px/1.2 var(--text); }
-.facts span { font: 500 13.5px/1.3 var(--text); color: var(--slate); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.run { text-align: right; }
-.run .num { display: block; font-size: 27px; line-height: 1.05; }
-.run span:not(.num) { display: block; font: 500 12.5px/1.25 var(--text); color: var(--slate); }
-#banner { position: absolute; left: calc(var(--sl) + 12px); right: calc(var(--sr) + 12px); background: var(--white); border-radius: 16px; box-shadow: var(--float); padding: 12px 14px; font-size: 15px; line-height: 1.4; }
+/* Play: the map is the whole screen, and everything else floats on it.
+   --clear is the strip down the right that the cards keep (10 + 88 + 8); the hole is fitted to its left.
+   --u is the cards' unit of height: 1px on a full-height phone, less on a short screen, so that the
+   two stacks of cards always fit above one another (together they are at most 518 units tall). */
+#play { --col: 88px; --clear: calc(var(--sr) + var(--col) + 18px);
+  --u: clamp(0.68px, calc((100vh - var(--st) - var(--sb) - 26px) / 528), 1px); }
+@supports (height: 100dvh) { #play { --u: clamp(0.68px, calc((100dvh - var(--st) - var(--sb) - 26px) / 528), 1px); } }
+#map { position: absolute; left: 0; top: var(--st); width: 100%; height: calc(100% - var(--st)); touch-action: none; display: block; background: #e6eae4; }
+#menu { position: absolute; left: calc(var(--sl) + 10px); top: calc(var(--st) + 8px); width: 48px; height: 48px; display: grid; place-items: center; border-radius: 50%; background: var(--white); box-shadow: var(--float); }
+#banner { position: absolute; left: calc(var(--sl) + 66px); right: var(--clear); top: calc(var(--st) + 8px); background: var(--white); border-radius: 16px; box-shadow: var(--float); padding: 12px 14px; font-size: 15px; line-height: 1.4; }
 #banner .tools { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
-#banner .tools button { padding: 0 14px; min-height: 44px; border-radius: 999px; background: var(--mist); font: 600 14px/1 var(--text); }
+#banner .tools button { padding: 0 13px; min-height: 44px; border-radius: 999px; background: var(--mist); font: 600 14px/1 var(--text); }
 #banner .tools button[aria-pressed="true"] { background: var(--yellow); }
-#dock { position: absolute; left: 0; right: 0; bottom: 0; background: var(--white); border-radius: 26px 26px 0 0; box-shadow: 0 -1px 0 var(--line), 0 -8px 24px rgba(14, 34, 56, 0.12);
-  padding: 14px calc(var(--sr) + 14px) calc(var(--sb) + 12px) calc(var(--sl) + 14px); }
-#yard { display: grid; grid-template-columns: 1fr auto 1fr; align-items: end; text-align: center; }
-#yard small { display: block; margin-top: 1px; font: 600 12.5px/1.3 var(--text); color: var(--slate); }
-#yard .fb .num { font-size: 41px; line-height: 1.05; }
-#yard .pin .num { display: block; font-size: 100px; line-height: 0.9; min-width: 2.2ch; }
+
+/* The cards: what is read at the top, what is pressed at the bottom */
+#side { position: absolute; top: calc(var(--st) + 8px); bottom: calc(var(--sb) + 8px); right: calc(var(--sr) + 10px); width: var(--col); display: flex; flex-direction: column; justify-content: space-between; pointer-events: none; }
+#side > * { pointer-events: auto; }
+#info { padding: calc(8 * var(--u)) 6px; border-radius: 18px; background: var(--white); box-shadow: var(--float); color: var(--navy); text-align: center; }
+#hole { display: grid; justify-items: center; }
+/* The hole number, on a chip in the colour of the tees being played */
+.marker { width: calc(44 * var(--u)); height: calc(44 * var(--u)); display: grid; place-items: center; border-radius: calc(13 * var(--u)); background: var(--tee); color: var(--tee-ink); box-shadow: inset 0 0 0 1px rgba(14, 34, 56, 0.14); }
+.marker .num { font-size: calc(27 * var(--u)); line-height: 1; }
+#hole b { margin-top: calc(5 * var(--u)); font: 700 calc(16 * var(--u))/1.2 var(--text); }
+#hole > span { font: 500 calc(12.5 * var(--u))/1.3 var(--text); color: var(--slate); white-space: nowrap; }
+#yard { display: grid; gap: calc(6 * var(--u)); margin-top: calc(8 * var(--u)); padding-top: calc(8 * var(--u)); border-top: 1px solid var(--line); }
+#yard .num { display: block; }
+#yard small { display: block; font: 600 calc(11 * var(--u))/1.2 var(--text); color: var(--slate); }
+#yard .fb .num { font-size: calc(28 * var(--u)); line-height: 1; }
+#yard .pin .num { font-size: calc(44 * var(--u)); line-height: 0.95; }
 #yard .pin small { color: var(--navy); }
 #yard .num.none { color: #a9b3bf; }
-.note { text-align: center; font-size: 13px; color: var(--slate); margin: 6px 0 10px; }
-.note.warn { color: var(--red); font-weight: 700; }
-#chips { display: flex; gap: 8px; overflow-x: auto; margin: 0 -14px 12px; padding: 0 14px; scrollbar-width: none; }
-#chips:empty { display: none; }
-#chips::-webkit-scrollbar { display: none; }
-.tag { flex: none; display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 14px 0 11px; border-radius: 999px; background: var(--mist); font: 600 14px/1 var(--text); white-space: nowrap; }
-.tag::before { content: ""; width: 9px; height: 9px; border-radius: 50%; background: var(--slate); }
-.tag .num { font-size: 19px; line-height: 1; }
-.tag.water::before, .tag.creek::before { background: var(--water); }
-.tag.bunker::before { background: var(--sand); box-shadow: inset 0 0 0 1px rgba(14, 34, 56, 0.25); }
-/* The Green view's key, in place of the hazard tags: the map's own colours as one bar, lowest ground to highest. */
-#key { margin: 0 0 12px; font-size: 14.5px; line-height: 1.35; }
-#key p { margin: 0; }
-#key em { font-style: normal; color: var(--slate); }
+#note { margin: calc(8 * var(--u)) 0 0; font: 600 calc(11 * var(--u))/1.25 var(--text); color: var(--slate); text-wrap: balance; }
+#note.warn { color: var(--red); font-weight: 700; }
+#work { display: grid; gap: calc(8 * var(--u)); }
+#acts { display: grid; gap: calc(6 * var(--u)); }
+#acts button { min-height: calc(52 * var(--u)); border-radius: calc(17 * var(--u)); background: var(--white); box-shadow: var(--float); display: grid; place-items: center; font: 700 calc(14 * var(--u))/1.2 var(--text); }
+#acts button[data-act="green"] { min-height: calc(46 * var(--u)); }
+#acts button[aria-pressed="true"] { background: var(--yellow); }
+#acts .primary { background: var(--navy); color: var(--white); }
+#acts small { display: block; margin-top: 1px; font: 600 calc(11 * var(--u))/1.2 var(--text); color: var(--slate); }
+#acts .primary small { color: inherit; opacity: 0.8; }
+#nav { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+#nav button { height: calc(46 * var(--u)); border-radius: calc(16 * var(--u)); background: var(--white); box-shadow: var(--float); display: grid; place-items: center; }
+
+/* Bottom left: the map's own buttons, the Green view's key, and the small print */
+#corner { position: absolute; left: calc(var(--sl) + 10px); right: var(--clear); bottom: calc(var(--sb) + 8px); display: flex; flex-direction: column; align-items: flex-start; gap: 8px; pointer-events: none; }
+#tools { display: flex; flex-direction: column-reverse; align-items: flex-start; gap: 8px; }
+#tools button { pointer-events: auto; min-width: 48px; height: 48px; padding: 0 16px; border-radius: 999px; background: var(--white); box-shadow: var(--float); display: flex; align-items: center; gap: 7px; font: 700 15px/1 var(--text); }
+#tools button[aria-pressed="true"] { background: var(--yellow); }
+/* The Green view: they sit in one line between the green and its key; a third starts a second line above. */
+#tools.abreast { flex-direction: row; flex-wrap: wrap-reverse; }
+/* The Green view's key: the map's own colours as one bar, lowest ground to highest. */
+#key { align-self: stretch; pointer-events: auto; padding: 12px 14px; border-radius: 18px; background: var(--white); box-shadow: var(--float); font-size: 14.5px; line-height: 1.35; }
+#key p { margin: 0; text-wrap: balance; }
+#key .how { margin-top: 3px; font-size: 12.5px; color: var(--slate); }
 .ramp { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 10px; margin-bottom: 8px; font: 600 13px/1 var(--text); color: var(--slate); }
 .ramp i { height: 14px; border-radius: 999px; box-shadow: inset 0 0 0 1px rgba(14, 34, 56, 0.16); }
-#bar { display: grid; grid-template-columns: 52px 1fr 1fr 52px; gap: 8px; }
-#bar button { height: 58px; border-radius: 18px; background: var(--mist); display: grid; place-items: center; align-content: center; font: 700 16px/1.2 var(--text); }
-#bar .primary { background: var(--navy); color: var(--white); }
-#bar small { display: block; font: 500 12.5px/1.2 var(--text); opacity: 0.72; }
-#tools { position: absolute; right: calc(var(--sr) + 12px); bottom: calc(100% + 12px); display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }
-#tools button { min-width: 48px; height: 48px; padding: 0 16px; border-radius: 999px; background: var(--white); box-shadow: var(--float); display: flex; align-items: center; gap: 7px; font: 700 15px/1 var(--text); }
-#tools button[aria-pressed="true"] { background: var(--yellow); }
-/* The Green view: the buttons run in from the right in one line under the green (Green first, so it stays put); a third starts a second line above. */
-#tools.abreast { flex-direction: row-reverse; flex-wrap: wrap-reverse; justify-content: flex-start; max-width: 60%; }
-#credit { position: absolute; left: calc(var(--sl) + 10px); bottom: calc(100% + 8px); font: 500 9px/1.3 var(--text); color: var(--navy); text-shadow: 0 0 2px #fff, 0 0 2px #fff, 0 0 3px #fff, 0 0 5px #fff; pointer-events: none;
-  --most: calc(50% - 26px - var(--sl)); max-width: var(--most); } /* stops short of the middle of the map, where the golfer's own dot is */
+#credit { max-width: calc(50% - 19px); font: 500 9px/1.3 var(--text); color: var(--navy); text-shadow: 0 0 2px #fff, 0 0 2px #fff, 0 0 3px #fff, 0 0 5px #fff; } /* stops short of the middle of the open map, where the golfer's own dot is */
+#key:not([hidden]) + #credit { max-width: none; } /* under the key it can be as wide as the key */
 
 /* Sheets: white, rounded at the top, sliding up over the map */
 #scrim { position: fixed; inset: 0; background: rgba(10, 20, 32, 0.5); }
@@ -149,6 +159,12 @@ svg { display: block; }
 .menu { display: grid; gap: 8px; }
 .menu .btn { margin: 0; padding: 12px 42px 12px 18px; text-align: left;
   background: var(--mist) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='9' height='15' fill='none' stroke='%230e2238' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1.5 1.5l6 6-6 6'/%3E%3C/svg%3E") no-repeat right 18px center; }
+.ahead { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 16px; }
+.tag { display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 14px 0 11px; border-radius: 999px; background: var(--mist); font: 600 14px/1 var(--text); white-space: nowrap; }
+.tag::before { content: ""; width: 9px; height: 9px; border-radius: 50%; background: var(--slate); }
+.tag .num { font-size: 19px; line-height: 1; }
+.tag.water::before, .tag.creek::before { background: var(--water); }
+.tag.bunker::before { background: var(--sand); box-shadow: inset 0 0 0 1px rgba(14, 34, 56, 0.25); }
 .picks { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 6px; }
 .picks button { min-height: 64px; border-radius: 14px; background: var(--mist); display: grid; align-content: center; justify-items: center; }
 .picks .num { font-size: 30px; line-height: 1.05; }
@@ -194,6 +210,8 @@ label.field select { padding-right: 36px; background: var(--white) url("data:ima
 label.check { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 14px 0; border-top: 1px solid var(--line); font-weight: 600; font-size: 14.5px; }
 label.check input { width: 26px; height: 26px; accent-color: var(--navy); flex: none; }
 .gap { height: 16px; }
+/* On the hole screen a passing message keeps to the open part of the map. */
+#play:not([hidden]) ~ #toast { left: calc((100% - var(--sr) - 106px) / 2); max-width: calc(100% - 126px); top: max(calc(var(--st) + 66px), var(--under, 0px)); }
 #toast { position: fixed; left: 50%; transform: translateX(-50%); top: calc(var(--st) + 84px); max-width: 86%; background: var(--navy); color: var(--white); border-radius: 14px; box-shadow: var(--float); font-size: 14.5px; font-weight: 600; line-height: 1.35; padding: 11px 16px; text-align: center; z-index: 9; }
 @media (prefers-reduced-motion: no-preference) {
   #sheet { animation: rise 0.18s ease-out; }

@@ -22,7 +22,7 @@ export class MapView {
     this.over = null;            // optional blended layer (terrain shading or slope)
     this.overTiles = new Map();
     this.picture = null;         // the hole's drawn picture: { w, h, centre, up, mpp, img } (see holemaps.js)
-    this.inset = { top: 0, bottom: 0 }; // how much of the canvas the app's solid top bar and bottom panel hide
+    this.inset = { top: 0, bottom: 0 }; // how much of the canvas something solid in front of it hides (on the hole screen, nothing does)
     this.overlay = null;         // (ctx, view) => void
     this.onTap = null;           // (latlon, {x, y}) => void
     this.onUserMove = null;      // () => void
@@ -68,13 +68,15 @@ export class MapView {
   // along `bearing`, with `center` in the middle of the free area. `span` is
   // given `fill` of that height and is never taken as less than `least`
   // metres; `wide`, if given, is a width in metres that must fit across too.
-  fit({ center, bearing, span, wide = 0, fill = 0.74, least = 30 }, pad = { top: 0, bottom: 0 }) {
-    const usable = Math.max(120, this.h - pad.top - pad.bottom);
-    const mpp = Math.max(Math.max(span, least) / (usable * fill), wide / (this.w * 0.9));
+  // `pad` is the room to keep clear at each edge of the canvas: the stretch is fitted into, and
+  // centred in, what is left. `wide` is ground that must fit across it as well.
+  fit({ center, bearing, span, wide = 0, fill = 0.74, least = 30 }, { top = 0, bottom = 0, left = 0, right = 0 } = {}) {
+    const usable = Math.max(120, this.h - top - bottom), across = Math.max(120, this.w - left - right);
+    const mpp = Math.max(Math.max(span, least) / (usable * fill), wide / (across * 0.9));
     const zoom = Math.log2((156543.03392804097 * Math.cos(center.lat * RAD)) / mpp);
     this.setView({ center, zoom, bearing });
-    const targetY = pad.top + usable / 2;
-    this.center = this.unproject(this.w / 2, this.h - targetY);
+    const targetX = left + across / 2, targetY = top + usable / 2;
+    this.center = this.unproject(this.w - targetX, this.h - targetY);
     this.render();
   }
 

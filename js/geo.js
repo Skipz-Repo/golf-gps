@@ -200,6 +200,15 @@ export function angleDiff(a, b) {
   return ((a - b + 540) % 360) - 180;
 }
 
+// A label (a box given by its middle and its size) moved sideways, and only as far as it must be, so that all of
+// it lies between `room.left` and `room.right` and none of it lies on `avoid` (a box to keep off, at the left).
+export function keepIn(box, room, avoid = null, gap = 6) {
+  const half = box.w / 2;
+  let x = Math.min(Math.max(box.x, room.left + gap + half), room.right - gap - half);
+  if (avoid && Math.abs(box.y - avoid.y) < (box.h + avoid.h) / 2 + gap && Math.abs(x - avoid.x) < half + avoid.w / 2 + gap) x = avoid.x + avoid.w / 2 + gap + half;
+  return { ...box, x };
+}
+
 // Labels drawn on the map, given most important first as boxes { x, y, w, h } (middle and size,
 // in pixels): which of them to draw, so that none lies on one already drawn. They keep `gap`
 // pixels apart.

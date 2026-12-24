@@ -50,9 +50,10 @@ export const PIC2 = { n: 2, file: 'hole-02.png', w: 240, h: 960, centre: destina
 export const PIC4 = { n: 4, file: 'hole-04.png', w: 240, h: 600, centre: destination(T1, 90, 400), up: 20, mpp: 0.5 };
 export const PIC4_MARK = '#ff8800';
 export const PIC_BASE = '#4f7f52';
+// Both are within 30 m of the hole line, so they are in view on the hole screen, left of its cards.
 export const MARKS = [
-  { colour: '#ff00ff', along: 300, right: 45 },
-  { colour: '#00ffff', along: 280, right: -45 },
+  { colour: '#ff00ff', along: 300, right: 22 },
+  { colour: '#00ffff', along: 280, right: -22 },
 ];
 export const markPoint = (m) => destination(along1(m.along), BRG1 + 90, m.right);
 

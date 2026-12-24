@@ -8,7 +8,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
-import { makeFixture, T2, along1, right1, PIC1, PIC2, PIC4, PIC4_MARK, PIC_BASE, MARKS, markPoint, OUT_POND, G1, BRG1, madeUpGreen } from './fixture.mjs';
+import { makeFixture, T2, BRG2, LEN2, along1, right1, PIC1, PIC2, PIC4, PIC4_MARK, PIC_BASE, MARKS, markPoint, OUT_POND, G1, BRG1, madeUpGreen } from './fixture.mjs';
 import { RAMP, heightColour } from '../js/greens.js';
 import { toPicture } from '../js/holemaps.js';
 import { destination } from '../js/geo.js';
@@ -212,12 +212,13 @@ const SHADES = HEIGHTS.filter((h) => rgb(h).some((v, i) => Math.abs(v - rgb(LINE
 // and blue for water. Nothing else on the map is a small spot of either colour with white on three sides.
 const labelsOnMap = async () => {
   const png = await grab(), found = [];
-  const area = await page.evaluate(() => ({ top: document.querySelector('#top').getBoundingClientRect().bottom * 2, bottom: document.querySelector('#dock').getBoundingClientRect().top * 2 }));
+  // the open part of the map: left of the cards, and above the Green view's key when that is up
+  const area = await page.evaluate(() => { const box = (q) => document.querySelector(q).getBoundingClientRect(), key = document.querySelector('#key'); return { top: box('#map').top * 2, bottom: (key.hidden ? box('#map').bottom : box('#key').top) * 2, right: box('#side').left * 2 }; });
   const is = (x, y, c, by = 8) => colourAt(png, { x, y }).every((v, i) => Math.abs(v - c[i]) <= by);
   const white = (x, y) => colourAt(png, { x, y }).every((v) => v >= 248);
   for (const [kind, hex] of [['bunker', '#dcc385'], ['water', '#3f86c9']]) {
     const c = rgb(hex);
-    for (let y = Math.ceil(area.top) + 16; y < area.bottom - 16; y += 2) for (let x = 16; x < png.info.width - 16; x += 2) {
+    for (let y = Math.ceil(area.top) + 16; y < area.bottom - 16; y += 2) for (let x = 16; x < area.right - 16; x += 2) {
       if (!is(x, y, c) || found.some((f) => Math.hypot(f.x - x, f.y - y) < 24)) continue;
       // walk to the middle of the spot, then look just outside it
       let x0 = x, x1 = x, y1 = y;
@@ -232,7 +233,7 @@ const labelsOnMap = async () => {
       let l = mx, r = mx;
       while (white(l - 1, my - 18)) l--; while (white(r + 1, my - 18)) r++;
       const under = [-18, 18].some((dy) => Array.from({ length: 28 }, (_, d) => d + 3).some((d) => white(l - d, my + dy) || white(r + d, my + dy)));
-      found.push({ kind, x: mx, y: my, wide: r - l + 1, under });
+      found.push({ kind, x: mx, y: my, wide: r - l + 1, left: l, right: r, under });
     }
   }
   return found;
@@ -240,11 +241,12 @@ const labelsOnMap = async () => {
 const css = (sel, prop, on = page) => on.$eval(sel, (el, p) => getComputedStyle(el)[p], prop);
 // Everything in any of these colours between two heights of a screenshot: how much, its middle, and the box round it.
 // A row or column with fewer than `least` such pixels is not counted into the box (a stray pixel where two lines cross).
-function patch(png, hexes, top, bottom, tol = 9, least = 1) {
+// `right` stops the search short of the cards down the right-hand side of the hole screen.
+function patch(png, hexes, top, bottom, tol = 9, least = 1, right = Infinity) {
   const wants = hexes.map(rgb), { data, info } = png;
   const cols = new Uint32Array(info.width), rows = new Uint32Array(info.height);
   let n = 0, sx = 0, sy = 0;
-  for (let y = Math.max(0, Math.ceil(top)); y < Math.min(bottom, info.height); y++) for (let x = 0; x < info.width; x++) {
+  for (let y = Math.max(0, Math.ceil(top)); y < Math.min(bottom, info.height); y++) for (let x = 0; x < Math.min(right, info.width); x++) {
     const i = (y * info.width + x) * info.channels;
     if (!wants.some((w) => Math.abs(data[i] - w[0]) <= tol && Math.abs(data[i + 1] - w[1]) <= tol && Math.abs(data[i + 2] - w[2]) <= tol)) continue;
     n++; sx += x; sy += y; cols[x]++; rows[y]++;
@@ -286,6 +288,12 @@ const smallPrintReach = () => page.evaluate(() => {
   c.innerHTML = was;
   return right;
 });
+// Where the parts of the hole screen are, in the screen's own points. A part that is not showing is null.
+const boxes = (on = page) => on.evaluate(() => Object.fromEntries(['map', 'menu', 'banner', 'side', 'info', 'work', 'acts', 'nav', 'corner', 'tools', 'key', 'credit'].map((id) => {
+  const el = document.querySelector('#' + id), r = el && !el.hidden ? el.getBoundingClientRect() : null;
+  return [id, r && r.width ? { l: r.left, r: r.right, t: r.top, b: r.bottom, w: r.width, h: r.height } : null];
+})));
+const closeMenu = async () => { await page.mouse.click(195, 30); await page.waitForSelector('#sheet', { state: 'hidden' }); };   // a tap on the dimmed map above the sheet
 const shot = (name) => page.screenshot({ path: path.join(OUT, name + '.png') });
 const text = (sel) => page.locator(sel).innerText();
 const results = [];
@@ -318,18 +326,37 @@ await page.click('[data-act="pickTee"][data-id="blue"]');
 await page.click('[data-act="start"]');
 await page.waitForFunction(() => document.querySelector('#yard .pin .num')?.innerText === '164'); // 150 m
 assert.match(decodeURIComponent(overpassBody), /around:1500,37\.7261,-122\.082/);
-assert.deepEqual(await page.locator('#yard .fb .num').allInnerTexts(), ['151', '177']);   // front 138 m, back 162 m
-assert.match(await text('#note'), /Measured from you, GPS within 4 yd/);
+// The three yardages are stacked as they lie on the map: the back of the green (162 m) at the top, the front (138 m) at the bottom.
+assert.deepEqual(await page.locator('#yard .num').allInnerTexts(), ['177', '164', '151']);
+assert.deepEqual(await page.locator('#yard small').allInnerTexts(), ['Back', 'Middle', 'Front']);
+assert.equal(await text('#note'), 'GPS ±4 yd');
 assert.equal(await text('.marker .num'), '1');
-assert.match(await flat('#top'), /Par 4 411 yards, handicap 1/i);
-assert.match(await flat('#chips'), /Bunker left 137 \/ 148/);
-assert.doesNotMatch(await text('#chips'), /Creek/);      // already past it
+assert.equal(await flat('#hole'), '1 Par 4 411 yd');
+// The hole's menu has the rest of the card, and names the hazards ahead with their yardages.
+await page.click('[data-act="menu"]');
+assert.match(await flat('#sheet'), /^Hole 1 Par 4, 411 yards, handicap 1 /);
+assert.match(await flat('#sheet .ahead'), /Bunker left 137 \/ 148/);
+assert.doesNotMatch(await text('#sheet .ahead'), /Creek/);      // already past it
+assert.match(await css('#sheet .tag .num', 'fontFamily'), /^"?DIN Alternate/);
+assert.equal(await css('#sheet .tag', 'textTransform'), 'none');
+await closeMenu();
 await page.waitForTimeout(3200); // let the 'downloaded' notice clear before the picture
-assert.ok(naipRequests > 4, 'California photo tiles were requested by default for this course');
+// From 150 m out the hole's picture now fills the screen, so next to no photo is fetched around it.
+assert.ok(naipRequests <= 4 && shadeRequests <= 4, `closer in, the picture covers the screen: ${naipRequests} photo and ${shadeRequests} shading squares were asked for`);
+// Back on the tee the whole hole is in view and the picture is a strip up the middle of the map: the ground
+// beside it is the default photo, with terrain shading over it.
+const onTee = async (yes) => {
+  const p = yes ? along1(0) : here;
+  await ctx.setGeolocation({ latitude: p.lat, longitude: p.lon, accuracy: 4 });
+  await page.waitForFunction((y) => document.querySelector('#yard .pin .num')?.innerText === y, yes ? '411' : '164');   // 376 m, the full hole; or 150 m again
+  await page.waitForTimeout(700);
+};
+await onTee(true);
+assert.ok(naipRequests > 4, `California photo tiles were requested by default for this course (${naipRequests})`);
 assert.equal(tileRequests, 0, 'the old 2 m photos are no longer the default here');
-assert.ok(shadeRequests > 2, 'terrain shading tiles were requested');
+assert.ok(shadeRequests > 2, `terrain shading tiles were requested (${shadeRequests})`);
 // Terrain is a choice in Settings now, not a button on the map.
-assert.equal(await page.locator('#tools [data-act="layer"]').count(), 0);
+assert.equal(await page.locator('[data-act="layer"]').count(), 0);
 const terrain = async (to) => {   // says what it was, and changes it
   await page.click('[data-act="menu"]');
   await page.click('#sheet [data-act="settings"]');
@@ -344,22 +371,86 @@ assert.ok(slopeRequests > 2, 'slope colour tiles were requested after switching'
 await shot('2b-slope-layer');
 assert.equal(await terrain('off'), 'slope');
 assert.equal(await terrain('shade'), 'off');
+await onTee(false);
 await shot('2-hole-live');
-ok('start round downloads the map; live yardages 151 / 164 / 177 from 150 m out; bunker 137/148; creek behind is dropped');
+ok('start round downloads the map; live yardages 177 / 164 / 151 (back, middle, front) from 150 m out; the menu names the bunker at 137/148; creek behind is dropped');
 
 // The Daylight look on the course: white panels, navy type, rounded buttons, figures in DIN, nothing in capitals.
 {
-  for (const sel of ['#top', '#dock', '#tools button']) assert.equal(await css(sel, 'backgroundColor'), 'rgb(255, 255, 255)', sel);
-  assert.equal(await css('#top', 'color'), NAVY);
-  for (const sel of ['#yard .pin .num', '#yard .fb .num', '.marker .num', '.tag .num']) assert.match(await css(sel, 'fontFamily'), /^"?DIN Alternate/, sel);
-  assert.equal(await css('[data-act="mark"]', 'backgroundColor'), NAVY);
-  assert.ok(parseFloat(await css('[data-act="mark"]', 'borderTopLeftRadius')) >= 14, 'the main button is rounded');
-  assert.ok(parseFloat(await css('#dock', 'borderTopLeftRadius')) >= 20, 'the bottom panel has rounded top corners');
+  for (const sel of ['#menu', '#info', '[data-act="mark"]', '#nav button']) assert.equal(await css(sel, 'backgroundColor'), 'rgb(255, 255, 255)', sel);
+  assert.equal(await css('#info', 'color'), NAVY);
+  for (const sel of ['#yard .pin .num', '#yard .fb .num', '.marker .num']) assert.match(await css(sel, 'fontFamily'), /^"?DIN Alternate/, sel);
+  assert.equal(await css('[data-act="score"]', 'backgroundColor'), NAVY, 'the one navy button is the one every hole ends with: Score');
+  assert.equal(await css('[data-act="score"]', 'color'), 'rgb(255, 255, 255)');
+  assert.ok(parseFloat(await css('[data-act="score"]', 'borderTopLeftRadius')) >= 14, 'the main button is rounded');
+  assert.ok(parseFloat(await css('#info', 'borderTopLeftRadius')) >= 16, 'the yardages are on a card with rounded corners');
   assert.ok(parseFloat(await css('.marker', 'borderTopLeftRadius')) >= 10, 'the hole number sits on a rounded chip');
-  assert.ok(parseFloat(await css('#tools button', 'borderTopLeftRadius')) >= 20, 'map buttons are round');
-  for (const sel of ['[data-act="mark"]', '[data-act="score"]', '#yard small', '#tools button', '.tag', '.facts span']) assert.equal(await css(sel, 'textTransform'), 'none', `${sel} is not set in capitals`);
+  assert.ok(parseFloat(await css('#menu', 'borderTopLeftRadius')) >= 20, 'map buttons are round');
+  for (const sel of ['[data-act="mark"]', '[data-act="score"]', '#yard small', '#hole span', '#note']) assert.equal(await css(sel, 'textTransform'), 'none', `${sel} is not set in capitals`);
 }
-ok('the Daylight look: white panels, navy type, rounded buttons, figures in DIN, no capitals');
+ok('the Daylight look: white cards, navy type, rounded buttons, figures in DIN, no capitals');
+
+// The hole map is the whole screen: no bar across the top and no panel across the bottom. What is read and
+// pressed floats over it in cards down the right-hand side, and the hole is fitted into the room to their left.
+{
+  const b = await boxes();
+  assert.equal(await page.locator('#top, #dock, #chips').count(), 0, 'there is no top bar, no bottom panel and no list of hazards under the map');
+  assert.ok(b.map.l <= 0.5 && b.map.t <= 0.5 && b.map.r >= 389.5 && b.map.b >= 843.5, `the map reaches every edge of the screen: ${JSON.stringify(b.map)}`);
+  assert.ok(b.side.w <= 96 && b.side.r >= 390 - 14, `the cards keep to a strip down the right-hand side: ${JSON.stringify(b.side)}`);
+  assert.ok(b.info.t <= 14 && b.work.b >= 844 - 12, 'the yardages are at the top of it and the things to press at the bottom, under the thumb');
+  assert.ok(b.info.b + 8 <= b.work.t, `and the two do not meet (${b.info.b.toFixed(0)} and ${b.work.t.toFixed(0)})`);
+  assert.ok(b.acts.b <= b.nav.t, 'Green / Mark shot / Score, then the hole arrows');
+  // The score is logged once, at the end of the hole, on the Score sheet: nothing on this screen counts strokes.
+  assert.deepEqual(await page.locator('#side button').evaluateAll((els) => els.map((el) => el.dataset.act)), ['green', 'mark', 'score', 'prev', 'next'], 'the buttons down the side');
+  assert.doesNotMatch(await flat('#side'), /stroke/i);
+  assert.ok(b.menu.l <= 14 && b.menu.t <= 14, 'the menu is a button in the top left corner');
+  const small = await page.evaluate(() => [...document.querySelectorAll('#play button')].map((el) => ({ act: el.dataset.act, r: el.getBoundingClientRect() }))
+    .filter(({ act, r }) => r.width && (r.width < 40 || r.height < 44)).map(({ act, r }) => `${act} ${r.width.toFixed(0)}x${r.height.toFixed(0)}`));
+  assert.deepEqual(small, [], 'everything to press is big enough for a thumb');
+  const png = await grab(), dot = centroid(png, '#2f8cff'), pennant = centroid(png, FLAG), middle = (b.side.l - 8) / 2;
+  assert.ok(Math.abs(dot.x / 2 - middle) <= 2 && Math.abs((pennant.x - 8.66) / 2 - middle) <= 2,
+    `the hole runs up the middle of the open part of the map, left of the cards (golfer at ${(dot.x / 2).toFixed(0)}, flag at ${((pennant.x - 8.66) / 2).toFixed(0)}, the middle is ${middle.toFixed(0)})`);
+  ok('the hole map is the whole screen; the yardages and buttons float in cards down the right, and the hole is fitted to their left');
+
+  // Shorter screens (a small phone; the same phones with Safari's own bars showing) and an iPhone's rounded corners
+  // (47 points kept clear for the clock at the top, 34 for the bar at the bottom): the cards shrink to fit and never meet.
+  const fits = async (label) => {
+    await page.waitForTimeout(250);
+    const q = await boxes(), size = page.viewportSize();
+    assert.ok(q.info.b + 6 <= q.work.t, `${label}: the yardage card ends at ${q.info.b.toFixed(0)}, clear of the buttons, which start at ${q.work.t.toFixed(0)}`);
+    assert.ok(q.info.t >= q.map.t + 6 && q.work.b <= size.height - 6 && q.side.r <= size.width - 6, `${label}: the cards are wholly on the screen`);
+    const small = await page.evaluate(() => [...document.querySelectorAll('#side button')].map((el) => [el.dataset.act, el.getBoundingClientRect().height]).filter(([, h]) => h < 44).map(([a, h]) => `${a} ${h.toFixed(0)}`));
+    assert.deepEqual(small, [], `${label}: every button down the side is at least 44 points tall`);
+    // Nothing written in a card sticks out of it, and the largest figures would still fit if they were the widest there are.
+    const spill = await page.evaluate(() => {
+      const out = [];
+      for (const card of document.querySelectorAll('#info, #acts button, #nav button')) {
+        const c = card.getBoundingClientRect();
+        for (const el of card.querySelectorAll('*')) { const r = el.getBoundingClientRect(); if (r.width && (r.left < c.left - 0.5 || r.right > c.right + 0.5 || r.top < c.top - 0.5 || r.bottom > c.bottom + 0.5)) out.push(`${el.textContent.trim().slice(0, 20)} in #${card.id || card.dataset.act}`); }
+      }
+      const pin = document.querySelector('#yard .pin .num'), pen = document.createElement('canvas').getContext('2d'), info = document.querySelector('#info'), cs = getComputedStyle(info);
+      pen.font = getComputedStyle(pin).font;
+      const widest = pen.measureText('888').width, room = info.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+      if (widest > room) out.push(`a yardage of 888 would be ${widest.toFixed(0)} wide in a card with room for ${room.toFixed(0)}`);
+      return out;
+    });
+    assert.deepEqual(spill, [], `${label}: nothing written in the cards sticks out of them`);
+    return q;
+  };
+  for (const [w, h] of [[390, 664], [375, 667], [320, 568], [430, 932]]) { await page.setViewportSize({ width: w, height: h }); await fits(`on a ${w} by ${h} screen`); }
+  await page.setViewportSize({ width: 390, height: 844 });
+  const notch = await page.addStyleTag({ content: ':root { --st: 47px !important; --sb: 34px !important; }' });
+  await page.evaluate(() => window.dispatchEvent(new Event('resize')));
+  const q = await fits('with room kept for the clock and the home bar');
+  assert.ok(Math.abs(q.map.t - 47) <= 0.5 && q.info.t >= 47 + 6 && q.menu.t >= 47 + 6 && q.work.b <= 844 - 34 - 6, `the map starts under the clock, and nothing to press is under the clock or on the home bar: ${JSON.stringify([q.map.t, q.info.t, q.menu.t, q.work.b])}`);
+  await page.waitForTimeout(500);
+  const low = centroid(await grab(), '#2f8cff');
+  assert.ok(low.y / 2 + 10 <= 844 - 34, `the golfer's dot is above the home bar (it is at ${(low.y / 2).toFixed(0)})`);
+  await notch.evaluate((el) => el.remove());
+  await page.evaluate(() => window.dispatchEvent(new Event('resize')));
+  await page.waitForTimeout(600);
+  ok('on shorter screens, and with an iPhone\'s clock and home bar, the cards shrink to fit: they never meet, nothing is cut off');
+}
 
 // The picture is where the ground is: find the app's own GPS dot and flag in a screenshot,
 // work out where each mark in the picture must appear, and look for it there.
@@ -369,10 +460,12 @@ ok('the Daylight look: white panels, navy type, rounded buttons, figures in DIN,
   const flag = { x: pennant.x - 4.33 * 2, y: pennant.y + 15 * 2 }; // the base of the pole
   const perM = Math.hypot(flag.x - dot.x, flag.y - dot.y) / 150;
   // Closer in than the old map: the stretch from 8 m behind the golfer to 6 m beyond the back of the green fills the open part of the map.
-  const open = await page.evaluate(() => ({ top: document.querySelector('#top').getBoundingClientRect().bottom, bottom: document.querySelector('#dock').getBoundingClientRect().top }));
-  const share = 150 * perM / 2 / (open.bottom - open.top - 34);
-  assert.ok(Math.abs(share - 0.96 * 150 / (150 + 8 + 12 + 6)) < 0.02, `the golfer and the flag are ${share.toFixed(3)} of the open map apart`);
-  assert.ok(flag.y / 2 - 12 * perM / 2 >= open.top + 6 && dot.y / 2 + 10 <= open.bottom - 6, 'the back of the green and the golfer are both clear of the panels');
+  // That is the height of the screen, less 18 points at the top and 8 below the foot of the cards.
+  const b = await boxes(), room = b.work.b + 8 - b.map.t - 34;
+  const share = 150 * perM / 2 / room;
+  assert.ok(Math.abs(share - 0.96 * 150 / (150 + 8 + 12 + 6)) < 0.02, `the golfer and the flag are ${share.toFixed(3)} of the height of the map apart`);
+  assert.ok(room >= 800, `and that is nearly the whole height of the screen (${room.toFixed(0)} of 844)`);
+  assert.ok(flag.y / 2 - 12 * perM / 2 >= b.map.t + 6 && dot.y / 2 + 10 <= b.map.b - 6, 'the back of the green and the golfer are both on the screen, clear of its edges');
   const ux = (flag.x - dot.x) / (150 * perM), uy = (flag.y - dot.y) / (150 * perM);
   for (const m of MARKS) {
     const a = m.along - 226;
@@ -381,9 +474,9 @@ ok('the Daylight look: white panels, navy type, rounded buttons, figures in DIN,
     assert.ok(Math.hypot(got.x - want.x, got.y - want.y) <= 4, `${m.colour} mark is at ${got.x.toFixed(1)}, ${got.y.toFixed(1)}; expected ${want.x.toFixed(1)}, ${want.y.toFixed(1)}`);
   }
 }
-ok('the hole picture sits where the ground is: both marks land within 2 px, on the correct sides; the map is closer in');
+ok('the hole picture sits where the ground is: both marks land within 2 px, on the correct sides; the hole fills the height of the screen');
 
-// A message across the top of the map takes room from it. The hole is fitted again into what is left,
+// A message at the top of the map (it sits between the menu button and the cards) takes room from it. The hole is fitted again into what is left,
 // so the message never lies over the green. (The hole editor's message is the tallest.)
 {
   await page.click('[data-act="menu"]');
@@ -395,13 +488,15 @@ ok('the hole picture sits where the ground is: both marks land within 2 px, on t
   assert.ok(thumb >= 44, `the hole editor's buttons are tall enough for a thumb (the shortest is ${thumb} px)`);
   const png = await grab(), pennant = centroid(png, FLAG), dot = centroid(png, '#2f8cff');
   const perM = Math.hypot(pennant.x - 8.66 - dot.x, pennant.y + 30 - dot.y) / 150;
+  const m = await boxes();
+  assert.ok(m.banner.l >= m.menu.r + 6 && m.banner.r <= m.side.l - 6 && m.banner.t >= m.map.t + 6, `the message lies between the menu button and the cards, on neither: ${JSON.stringify(m.banner)}`);
   await shot('2d-message-over-the-map');
   assert.ok((pennant.y + 30) / 2 - 12 * perM / 2 >= under + 6, `the back of the green is clear of the message: it is at ${((pennant.y + 30) / 2 - 12 * perM / 2).toFixed(0)}, the message ends at ${under.toFixed(0)}`);
   await page.click('[data-act="editDone"]');
   await page.waitForSelector('#banner', { state: 'hidden' });
   await page.waitForTimeout(700);
-  const back = centroid(await grab(), FLAG), top = await page.evaluate(() => document.querySelector('#top').getBoundingClientRect().bottom);
-  assert.ok(back.y / 2 < under, `and with the message gone the hole has the whole map again (flag at ${(back.y / 2).toFixed(0)}, top bar ends at ${top.toFixed(0)})`);
+  const back = centroid(await grab(), FLAG);
+  assert.ok(back.y / 2 < under - 60, `and with the message gone the hole has the whole map again (the flag is ${(back.y / 2).toFixed(0)} from the top; the message ended at ${under.toFixed(0)})`);
   ok('a message over the map: the hole is fitted again into the room that is left; closing the hole editor gives it the whole map again');
 }
 
@@ -410,6 +505,8 @@ ok('the hole picture sits where the ground is: both marks land within 2 px, on t
   await page.mouse.move(200, 430); await page.mouse.down(); await page.mouse.move(214, 438, { steps: 4 }); await page.mouse.up();
   await page.waitForSelector('[data-act="recenter"]');
   await page.waitForTimeout(400);
+  const t = await boxes();
+  assert.ok(t.tools.l <= 14 && t.tools.b <= t.credit.t && t.tools.r <= t.side.l - 6, `the map's own buttons come up in the bottom left corner, above the small print: ${JSON.stringify(t.tools)}`);
   const was = centroid(await grab(), '#2f8cff');
   await page.click('[data-act="menu"]');
   await page.click('#sheet [data-act="editHole"]');
@@ -424,30 +521,28 @@ ok('the hole picture sits where the ground is: both marks land within 2 px, on t
   ok('a message over the map leaves the map alone when the golfer has moved it themselves');
 }
 
-// Standing by the green, a GPS fix wanders a few metres, and a hazard can come into the list under the map
-// and go out of it again. That makes the bottom panel taller and shorter. The map must not rescale each time.
+// Standing by the green, a GPS fix wanders a few metres: the map must not rescale each time. And this close in
+// the map still shows 45 m of ground from side to side, so the green and what lies beside it are not cut off
+// by the edge of the screen or hidden under the cards.
 {
-  const chips = () => page.evaluate(() => document.querySelectorAll('#chips .tag').length);
   const standAt = async (m, yards) => {
     const p = along1(m);
     await ctx.setGeolocation({ latitude: p.lat, longitude: p.lon, accuracy: 5 });
     await page.waitForFunction((y) => document.querySelector('#yard .pin .num')?.innerText === y, yards);
     await page.waitForTimeout(700);
   };
-  await standAt(348, '31');   // 28 m short: the greenside bunker is still ahead, and listed
-  assert.equal(await chips(), 1);
-  const first = await grab(), flag = centroid(first, FLAG), me = centroid(first, '#2f8cff');
-  const dock = await page.evaluate(() => document.querySelector('#dock').getBoundingClientRect().top);
-  assert.ok(me.y / 2 + 8 <= dock, `the golfer's dot is above the bottom panel (${(me.y / 2).toFixed(0)} against ${dock.toFixed(0)})`);
-  await standAt(352, '26');   // 4 m on: the bunker is now beside the golfer and leaves the list
-  assert.equal(await chips(), 0);
+  await standAt(348, '31');   // 28 m short of the flag
+  const first = await grab(), flag = centroid(first, FLAG), me = centroid(first, '#2f8cff'), b = await boxes();
+  const free = b.side.l - 8, perM = Math.hypot(flag.x - 8.66 - me.x, flag.y + 30 - me.y) / 2 / 28;
+  assert.ok(me.y / 2 + 10 <= b.map.b && me.x / 2 + 10 <= free, `the golfer's dot is on the open part of the map (${(me.x / 2).toFixed(0)}, ${(me.y / 2).toFixed(0)})`);
+  assert.ok(Math.abs(free * 0.9 / perM - 45) <= 1.5, `close in, the open part of the map shows 45 m of ground from side to side (now ${(free * 0.9 / perM).toFixed(1)} m), not just a slice of the green`);
+  await standAt(352, '26');   // 4 m on
   const gone = centroid(await grab(), FLAG);
-  assert.ok(Math.hypot(gone.x - flag.x, gone.y - flag.y) <= 2, `the map stays as it was when the list under it empties (the flag was at ${flag.x.toFixed(0)}, ${flag.y.toFixed(0)}, now ${gone.x.toFixed(0)}, ${gone.y.toFixed(0)})`);
+  assert.ok(Math.hypot(gone.x - flag.x, gone.y - flag.y) <= 2, `the map stays as it was while the golfer moves a few metres (the flag was at ${flag.x.toFixed(0)}, ${flag.y.toFixed(0)}, now ${gone.x.toFixed(0)}, ${gone.y.toFixed(0)})`);
   await standAt(348, '31');
-  assert.equal(await chips(), 1);
   const again = await grab(), back = centroid(again, FLAG), meNow = centroid(again, '#2f8cff');
-  assert.ok(Math.hypot(back.x - flag.x, back.y - flag.y) <= 2, `and when the hazard comes back into the list (the flag was at ${flag.x.toFixed(0)}, ${flag.y.toFixed(0)}, now ${back.x.toFixed(0)}, ${back.y.toFixed(0)})`);
-  ok('standing still by the green: the map does not rescale as a hazard comes into and goes out of the list');
+  assert.ok(Math.hypot(back.x - flag.x, back.y - flag.y) <= 2, `and when they step back (the flag was at ${flag.x.toFixed(0)}, ${flag.y.toFixed(0)}, now ${back.x.toFixed(0)}, ${back.y.toFixed(0)})`);
+  ok('standing by the green: the map does not rescale as the golfer shifts about, and still shows 45 m from side to side');
 
   // The golfer's own dot is low in the middle of the map. The small print in the corner must stop short of it,
   // however long that print is.
@@ -559,27 +654,28 @@ ok('no photo is fetched for ground the hole picture covers or the panels hide; i
   await page.click('[data-act="green"]');
   assert.equal(await page.getAttribute('[data-act="green"]', 'aria-pressed'), 'true');
   assert.equal(await css('[data-act="green"]', 'backgroundColor'), YELLOW, 'what is switched on is yellow');
-  const key = await flat('#key');   // in the bottom panel, where the hazard tags were
+  const key = await flat('#key');   // a card in the bottom left corner, under the green
   assert.match(key, /^Low High /);
   assert.match(key, /High back, low front: 1\.6 ft of fall\./);   // 0.5 m
   assert.match(key, /A ball rolls from red towards blue/);
   const bar = await css('#key .ramp i', 'backgroundImage'), end = (hex) => bar.indexOf(`rgb(${rgb(hex).join(', ')})`);
   assert.ok(bar.startsWith('linear-gradient') && end(RAMP[0]) > 0 && end(RAMP[3]) > end(RAMP[0]) && end(RAMP[6]) > end(RAMP[3]), `the key is a bar of the map's own colours, blue at the Low end: ${bar.slice(0, 90)}`);
-  assert.equal(await page.isHidden('#chips'), true);
-  ok('Green view: a key in the bottom panel shows the colours from low to high, and describes the green in plain words');
+  ok('Green view: a key in the corner shows the colours from low to high, and describes the green in plain words');
 
   await seen(HEIGHTS[3]);
   await page.waitForTimeout(400);
   await shot('5b-green-view');
-  // the open part of the map: under the top bar, above the row of map buttons
-  const free = await page.evaluate(() => ({ top: document.querySelector('#top').getBoundingClientRect().bottom * 2, bottom: document.querySelector('#tools').getBoundingClientRect().top * 2 }));
+  // The open part of the map (in the screenshot's pixels, two to a point): below the menu button, above the key
+  // and the row kept for the map's own buttons, and left of the cards.
+  const g = await boxes(), free = { top: g.menu.b * 2, bottom: (g.key.t - 56) * 2, right: (g.side.l - 8) * 2 };
+  assert.ok(g.key.l <= 14 && g.key.r <= g.side.l - 6 && g.key.b <= g.credit.t && g.credit.b <= 844, `the key is a card in the bottom left corner, above the small print and clear of the cards: ${JSON.stringify(g.key)}`);
   const png = await grab();
-  const all = patch(png, SHADES, free.top, free.bottom, 9, 12);
+  const all = patch(png, SHADES, free.top, free.bottom, 9, 12, free.right);
   const across = all.x1 - all.x0, down = all.y1 - all.y0, perM = (across + down) / 2 / 24, mid = { x: (all.x0 + all.x1) / 2, y: (all.y0 + all.y1) / 2 };
   assert.ok(Math.abs(across - down) <= 0.03 * 24 * perM, `the round green is drawn round (${across} by ${down})`);
-  assert.ok(all.x0 >= 8 && all.x1 <= 780 - 8 && all.y0 >= free.top + 8 && all.y1 <= free.bottom - 8, `all of the green is in view, clear of the panels: ${JSON.stringify(all)} in ${JSON.stringify(free)}`);
-  assert.ok(across >= 0.55 * 780, `the green fills most of the width of the screen (${across} of 780)`);
-  assert.ok(Math.abs(mid.y - (free.top + free.bottom) / 2) <= 0.06 * (free.bottom - free.top), 'and sits in the middle of the open part of the map');
+  assert.ok(all.x0 >= 8 && all.x1 <= free.right - 8 && all.y0 >= free.top + 8 && all.y1 <= free.bottom - 8, `all of the green is in view, clear of the cards, the menu button and the key: ${JSON.stringify(all)} in ${JSON.stringify(free)}`);
+  assert.ok(across >= 0.7 * free.right, `the green fills most of the width of the open part of the map (${across} of ${free.right})`);
+  assert.ok(Math.abs(mid.y - (free.top + free.bottom) / 2) <= 0.06 * (free.bottom - free.top) && Math.abs(mid.x - free.right / 2) <= 6, `and sits in the middle of it (${JSON.stringify(mid)})`);
   const pennant = centroid(png, FLAG), flag = { x: pennant.x - 4.33 * 2, y: pennant.y + 15 * 2 };
   assert.ok(Math.hypot(flag.x - mid.x, flag.y - mid.y) <= 0.5 * perM, `the slope map is centred on the green: the flag stands at its middle (${JSON.stringify(flag)} against ${JSON.stringify(mid)})`);
   // Where a spot on the ground must be on screen, the map being turned so that GREEN_UP is at the top.
@@ -596,7 +692,7 @@ ok('no photo is fetched for ground the hole picture covers or the panels hide; i
   for (let x = -12; x <= 12; x += 0.1) for (let y = -12; y <= 12; y += 0.1) if (Math.hypot(x, y) <= 11.7) { const z = HEIGHT1(x, y); spots.push([x, y, z]); lowest = Math.min(lowest, z); highest = Math.max(highest, z); }
   const middleOf = (list) => onScreen(list.reduce((t, q) => t + q[0], 0) / list.length, list.reduce((t, q) => t + q[1], 0) / list.length);
   const want = middleOf(spots.filter(([, , z]) => (z - lowest) / (highest - lowest) >= 0.84)), west = middleOf(spots.filter(([, , z]) => (z - lowest) / (highest - lowest) <= 0.19));
-  const red = patch(png, HEIGHTS.slice(41), free.top, free.bottom), blue = patch(png, HEIGHTS.slice(0, 10), free.top, free.bottom);
+  const red = patch(png, HEIGHTS.slice(41), free.top, free.bottom, 9, 1, free.right), blue = patch(png, HEIGHTS.slice(0, 10), free.top, free.bottom, 9, 1, free.right);
   assert.ok(Math.hypot(red.x - want.x, red.y - want.y) <= 1.5 * perM, `the highest ground is drawn in red at ${red.x.toFixed(0)}, ${red.y.toFixed(0)}; it belongs at ${want.x.toFixed(0)}, ${want.y.toFixed(0)}`);
   assert.ok(red.n > 0.01 * all.n && red.n < 0.12 * all.n, `and only there (${(red.n / all.n).toFixed(3)} of the green)`);
   assert.ok(blue.n > 0.4 * all.n && Math.hypot(blue.x - west.x, blue.y - west.y) <= 1.5 * perM, `the low ground, the west and south of the green, is blue (${(blue.n / all.n).toFixed(2)} of it, around ${blue.x.toFixed(0)}, ${blue.y.toFixed(0)}; it belongs around ${west.x.toFixed(0)}, ${west.y.toFixed(0)})`);
@@ -607,32 +703,32 @@ ok('no photo is fetched for ground the hole picture covers or the panels hide; i
   assert.ok(countAround(png, '#ffffff', onScreen(q, q), 3 * perM, 10) >= 150, 'white arrows on the high ground');
   ok('Green view: arrows are white, with a dark edge, on every colour');
 
+  // In the Green view the small print is under the key, and may be as wide as the key, but no wider: it keeps off the cards.
   const reach = await smallPrintReach();
-  assert.ok(reach <= 390 / 2 - 12, `in the Green view too, the small print stops short of the middle of the map, where the line to the flag runs (it reaches ${reach.toFixed(0)})`);
+  assert.ok(reach <= g.key.r + 0.5, `in the Green view the small print is no wider than the key above it (it reaches ${reach.toFixed(0)}; the key ends at ${g.key.r.toFixed(0)})`);
 
-  // Measure a putt and drag the map: now Clear, Re-center and Green are all up. They must stay on the
-  // screen, off the small print in the corner, and Green must stay where the thumb left it.
+  // Tap the green to measure a putt: the Clear button comes up in the corner. Room was kept for it, so the green
+  // does not jump as it appears. Then drag the map: Re-center comes up beside it. Both must stay on the open part
+  // of the map, above the key; and Green, among the cards, stays where the thumb left it.
   const greenWas = await page.locator('[data-act="green"]').boundingBox();
-  await page.mouse.click(mid.x / 2 - 20, mid.y / 2 + 30);
+  await page.mouse.click(mid.x / 2 - 50, mid.y / 2 + 70);
   await page.waitForSelector('[data-act="clearMeasure"]');
-  await page.mouse.move(200, 330); await page.mouse.down(); await page.mouse.move(214, 338, { steps: 4 }); await page.mouse.up();
+  await page.waitForTimeout(500);
+  const stayed = centroid(await grab(), FLAG);
+  assert.ok(Math.hypot(stayed.x - pennant.x, stayed.y - pennant.y) <= 2, `a tap to measure a putt leaves the green where it was (the flag was at ${pennant.x.toFixed(0)}, ${pennant.y.toFixed(0)}, now ${stayed.x.toFixed(0)}, ${stayed.y.toFixed(0)})`);
+  await page.mouse.move(150, 330); await page.mouse.down(); await page.mouse.move(164, 338, { steps: 4 }); await page.mouse.up();
   await page.waitForSelector('[data-act="recenter"]');
-  const boxes = await page.evaluate(() => {
-    const box = (el) => { const r = el.getBoundingClientRect(); return { l: r.left, r: r.right, t: r.top, b: r.bottom }; };
-    return { buttons: [...document.querySelectorAll('#tools button')].map(box), credit: box(document.querySelector('#credit')), dock: document.querySelector('#dock').getBoundingClientRect().top };
-  });
-  assert.equal(boxes.buttons.length, 3);
-  for (const b of boxes.buttons) {
-    assert.ok(b.l >= 8 && b.r <= 390 - 8 && b.b <= boxes.dock, `every map button is on the screen, above the bottom panel: ${JSON.stringify(b)}`);
-    assert.ok(b.l >= boxes.credit.r + 4 || b.b <= boxes.credit.t || b.t >= boxes.credit.b, `no map button lies on the small print: ${JSON.stringify(b)} against ${JSON.stringify(boxes.credit)}`);
-  }
+  const at = await boxes();
+  const buttons = await page.evaluate(() => [...document.querySelectorAll('#tools button')].map((el) => { const r = el.getBoundingClientRect(); return { l: r.left, r: r.right, t: r.top, b: r.bottom }; }));
+  assert.equal(buttons.length, 2);
+  for (const q of buttons) assert.ok(q.l >= 8 && q.r <= at.side.l - 6 && q.t >= at.key.t - 60 && q.b <= at.key.t, `each of the map's own buttons is in the row kept for it, between the green and the key: ${JSON.stringify(q)} above ${at.key.t.toFixed(0)}`);
   const greenNow = await page.locator('[data-act="green"]').boundingBox();
   assert.ok(Math.abs(greenNow.x - greenWas.x) < 1 && Math.abs(greenNow.y - greenWas.y) < 1, 'the Green button has not moved');
   await shot('5c-green-view-three-buttons');
   await page.click('[data-act="clearMeasure"]');
   await page.click('[data-act="recenter"]');
   await page.waitForFunction(() => !document.querySelector('[data-act="recenter"]'));
-  ok('Green view: with Clear and Re-center up as well, the buttons stay clear of the small print and Green stays put');
+  ok('Green view: a tap to measure does not move the green; Clear and Re-center come up between the green and its key, and Green stays put');
 
   await page.click('[data-act="green"]');
   assert.equal(await page.getAttribute('[data-act="green"]', 'aria-pressed'), 'false');
@@ -640,7 +736,7 @@ ok('no photo is fetched for ground the hole picture covers or the panels hide; i
   await page.waitForTimeout(300);
   assert.ok(patch(await grab(), HEIGHTS.slice(0, 10), 0, 1688).n < 60, 'the height colours are gone');
   assert.equal(await page.isHidden('#key'), true);
-  assert.match(await flat('#chips'), /Bunker left/);
+  assert.ok((await labelsOnMap()).some((l) => l.kind === 'bunker'), 'the bunker has its yardage label on the map again');
   ok('Green view: tapping Green again goes back to the whole hole, with its hazards');
 
   await page.click('[data-act="green"]');
@@ -688,34 +784,55 @@ await page.click('[data-act="fairway"][data-v="hit"]');
 await shot('6-score');
 await page.click('[data-act="saveScore"]');
 await page.waitForFunction(() => document.querySelector('.marker .num')?.innerText === '2');
-assert.match(await flat('#top .run'), /\+1 thru 1/i);
-assert.match(await flat('#top'), /Par 4 366 yards, handicap 7/i);
+assert.equal(await flat('[data-act="score"]'), 'Score +1 thru 1');
+assert.equal(await flat('#hole'), '2 Par 4 366 yd');
 assert.match(await text('#credit'), /USDA NAIP 2022, via CDFW/);   // hole 2 has no usable picture, so it is the old map
 assert.doesNotMatch(await text('#credit'), /Hole pictures/);
 await page.waitForTimeout(300);
 await shot('7-hole-2');
 ok('scoring: 5 on a par 4 shows +1 thru 1 and moves to hole 2');
 
-// Two bunkers lie side by side on this hole. The panel lists both; on the map their labels would sit
+// Two bunkers lie side by side on this hole. The hole's menu lists both; on the map their labels would sit
 // on top of each other, so only the nearer one is drawn.
 {
-  await ctx.setGeolocation({ latitude: T2.lat, longitude: T2.lon, accuracy: 5 });   // on this hole's tee
-  await page.waitForFunction(() => (document.querySelector('#chips')?.innerText.match(/Bunker/g) || []).length === 2, null, { timeout: 8000 })
-    .catch(async () => assert.fail(`the panel lists both bunkers: ${await flat('#chips')}`));
+  await ctx.setGeolocation({ latitude: T2.lat, longitude: T2.lon, accuracy: 5 });   // on this hole's tee, 306 m from the middle of its green
+  await page.waitForFunction(() => document.querySelector('#yard .pin .num')?.innerText === '335', null, { timeout: 8000 });
   await page.waitForTimeout(500);
+  await page.click('[data-act="menu"]');
+  const ahead = await flat('#sheet .ahead');
+  assert.equal((ahead.match(/Bunker/g) || []).length, 2, `the menu lists both bunkers: ${ahead}`);
+  await closeMenu();
   await shot('7b-hole-2-labels');
   const labels = await labelsOnMap();
   const sand = labels.filter((l) => l.kind === 'bunker');
   assert.equal(sand.length, 1, `one label on the map for the pair: ${JSON.stringify(labels)}`);
   // and it is one pill, the width of its own figures: a second label under it would stick out at one side
-  const figures = (await flat('#chips')).match(/Bunker \w+ (\d+ \/ \d+)/)[1];
+  const figures = ahead.match(/Bunker \w+ (\d+ \/ \d+)/)[1];
   const pill = 2 * (29 + await page.evaluate((t) => { const c = document.createElement('canvas').getContext('2d'); c.font = '700 15px "DIN Alternate", "Bahnschrift", "sans-serif-condensed", "Helvetica Neue", Arial, sans-serif'; return c.measureText(t).width; }, figures));
   assert.ok(sand[0].wide > pill - 26 && sand[0].wide <= pill + 4, `the label "${figures}" is one pill ${pill.toFixed(0)} px wide (white for ${sand[0].wide} px)`);
   assert.equal(sand[0].under, false, 'and no second label sticks out from under it');
   assert.ok(labels.some((l) => l.kind === 'water'), `the water further back along the hole keeps its own label: ${JSON.stringify(labels)}`);
-  await ctx.setGeolocation({ latitude: next.lat, longitude: next.lon, accuracy: 5 });   // and back to where the golfer was
-  await page.waitForFunction(() => (document.querySelector('#chips')?.innerText.match(/Bunker/g) || []).length < 2);
   ok('labels on the map never lie on top of each other: of two bunkers side by side, the nearer one is labelled');
+
+  // Close in, the open part of the map shows about 25 m either side of the line to the flag, and a hazard in play
+  // can lie further out than that: off the left edge, or under the cards. Its label is still drawn, whole, at
+  // the edge nearest the hazard. Here: 100 m short of the green and 20 m right of the hole's line, the pair of
+  // bunkers ahead is 25 m and more to the left, which is off the left edge of the map.
+  const wide = destination(destination(T2, BRG2, LEN2 - 100), BRG2 + 90, 20);
+  await ctx.setGeolocation({ latitude: wide.lat, longitude: wide.lon, accuracy: 5 });
+  await page.waitForFunction(() => document.querySelector('#yard .pin .num')?.innerText === '112', null, { timeout: 8000 });   // 102 m
+  await page.waitForTimeout(700);
+  await page.click('[data-act="menu"]');
+  const near = (await flat('#sheet .ahead')).match(/Bunker left (\d+(?: \/ \d+)?)/)[1];
+  await closeMenu();
+  await shot('7c-hole-2-label-brought-in');
+  const edge = (await labelsOnMap()).filter((l) => l.kind === 'bunker');
+  assert.equal(edge.length, 1, `the bunkers off the left edge of the map still have their label on it: ${JSON.stringify(edge)}`);
+  const whole = 2 * (29 + await page.evaluate((t) => { const c = document.createElement('canvas').getContext('2d'); c.font = '700 15px "DIN Alternate", "Bahnschrift", "sans-serif-condensed", "Helvetica Neue", Arial, sans-serif'; return c.measureText(t).width; }, near));
+  assert.ok(edge[0].left / 2 >= 5 && edge[0].wide > whole - 26, `and it is drawn whole, clear of the edge: "${near}" should be ${whole.toFixed(0)} px wide; white for ${edge[0].wide} px from ${edge[0].left}`);
+  await ctx.setGeolocation({ latitude: next.lat, longitude: next.lon, accuracy: 5 });   // and back to where the golfer was
+  await page.waitForFunction(() => !['335', '112'].includes(document.querySelector('#yard .pin .num')?.innerText));
+  ok('a hazard off to the side of the open map still has its yardage label, brought in whole to the nearest edge');
 }
 
 await page.click('[data-act="menu"]');
@@ -730,27 +847,26 @@ ok('scorecard totals fairways and greens and boxes the bogey');
 // Hole 3 has no mapped green: it must still give numbers.
 await page.click('[data-act="next"]');
 await page.waitForFunction(() => document.querySelector('.marker .num')?.innerText === '3');
+assert.equal(await flat('[data-act="score"]'), 'Score +1 thru 1', 'the arrow only turns the page: hole 2 was left without a score, so it has none');
 assert.notEqual(await text('#yard .pin .num'), '–');
 // Its slope map does not need a mapped green. That green is far wider than it is deep: all of it must still fit.
 {
-  const open = () => page.evaluate(() => ({ top: document.querySelector('#top').getBoundingClientRect().bottom * 2, bottom: document.querySelector('#dock').getBoundingClientRect().top * 2 }));
-  let o = await open();
   assert.ok((await labelsOnMap()).some((l) => l.kind === 'water'), 'on the whole-hole map the creek has its yardage label');
   await page.click('[data-act="green"]');
   await until(async () => patch(await grab(), SHADES, 0, 1688).n > 5000, 6000);
   await page.waitForTimeout(400);
-  const free = await page.evaluate(() => ({ top: document.querySelector('#top').getBoundingClientRect().bottom * 2, bottom: document.querySelector('#tools').getBoundingClientRect().top * 2 }));
-  const g = patch(await grab(), SHADES, free.top, free.bottom, 9, 12), across = g.x1 - g.x0, deep = g.y1 - g.y0;   // (the creek just beyond this green is drawn in a red and a blue that no height colour comes near)
+  const w = await boxes(), free = { top: w.menu.b * 2, bottom: (w.key.t - 56) * 2, right: (w.side.l - 8) * 2 };
+  const g = patch(await grab(), SHADES, free.top, free.bottom, 9, 12, free.right), across = g.x1 - g.x0, deep = g.y1 - g.y0;   // (the creek just beyond this green is drawn in a red and a blue that no height colour comes near)
   await shot('8b-green-view-wide-green');
-  assert.ok(g.x0 >= 8 && g.x1 <= 780 - 8 && g.y0 >= free.top + 8 && g.y1 <= free.bottom - 8, `all of a wide green is in view: ${JSON.stringify(g)}`);
+  assert.ok(g.x0 >= 8 && g.x1 <= free.right - 8 && g.y0 >= free.top + 8 && g.y1 <= free.bottom - 8, `all of a wide green is in view, left of the cards: ${JSON.stringify(g)} in ${JSON.stringify(free)}`);
   // (half of this green lies under hole 3's fairway, which the app tints when no hole picture is up: the tint must not be laid over the slope colours)
-  assert.ok(across >= 0.8 * 780, `and it uses the width of the screen (${across} of 780)`);
+  assert.ok(across >= 0.8 * free.right, `and it uses the width of the open part of the map (${across} of ${free.right})`);
   assert.ok(Math.abs(across / deep - WIDE.across / WIDE.deep) < 0.2, `drawn in its true shape (${(across / deep).toFixed(2)} wide for 1 deep)`);
   assert.match(await text('#credit'), /Green slopes: made up for the tests/);
   assert.deepEqual(await labelsOnMap(), [], 'the Green view is for reading the green: no hazard yardage labels on it');
   await page.click('[data-act="green"]');
   assert.doesNotMatch(await text('#credit'), /Green slopes/);
-  ok('Green view: a green much wider than it is deep is fitted across the screen, with no hazard tags; the slope map\'s source is named while it is up');
+  ok('Green view: a green much wider than it is deep is fitted across the open part of the map, with no hazard tags; the slope map\'s source is named while it is up');
 }
 // Hole 4 is not in the fixture at all.
 await page.click('[data-act="next"]');
@@ -758,8 +874,18 @@ await page.waitForFunction(() => document.querySelector('.marker .num')?.innerTe
 assert.equal(await text('#yard .pin .num'), '–');
 assert.match(await text('#banner'), /No map for this hole yet/);
 const mark4 = await seen(PIC4_MARK);
-assert.ok(Math.abs(mark4.x - 390) <= 40, `an unmapped hole is framed on its picture: the mark at its middle is at x ${mark4.x.toFixed(0)} of 780`);
+{
+  const b = await boxes(), middle = b.side.l - 8;   // of the open part of the map, in the screenshot's pixels (two to a point)
+  assert.ok(Math.abs(mark4.x - middle) <= 40, `an unmapped hole is framed on its picture: the mark at its middle is at x ${mark4.x.toFixed(0)}; the middle of the open map is ${middle.toFixed(0)}`);
+}
 await shot('9-hole-without-map');
+{ // A passing note that is up while a message is on the map lies under the message, whichever came first
+  // (the note that the course map has downloaded comes up in the same moment as the message about GPS).
+  await page.evaluate(() => { const t = document.querySelector('#toast'); t.textContent = 'Course map downloaded'; t.hidden = false; });
+  const note = await page.locator('#toast').boundingBox(), m = (await boxes()).banner;
+  assert.ok(note.y >= m.b + 4, `a note raised with a message on the map goes under it (the note starts at ${note.y.toFixed(0)}; the message ends at ${m.b.toFixed(0)})`);
+  await page.evaluate(() => { document.querySelector('#toast').hidden = true; });
+}
 ok('a hole with no map says so instead of showing wrong numbers');
 ok('a hole with a picture but no map is framed on the picture, ready to place the tee and green on it');
 
@@ -767,9 +893,15 @@ ok('a hole with a picture but no map is framed on the picture, ready to place th
 await page.click('[data-act="menu"]');
 await page.click('#sheet [data-act="editHole"]');
 await page.click('[data-act="editTool"][data-tool="tee"]');
-await page.mouse.click(180, 540);
+await page.mouse.click(140, 720);
+{ // "Tee placed" comes up while the editor's message is on the map: it goes under the message, not over it
+  await page.waitForSelector('#toast', { state: 'visible' });
+  const note = await page.locator('#toast').boundingBox(), m = (await boxes()).banner;
+  assert.equal(await text('#toast'), 'Tee placed');
+  assert.ok(note.y >= m.b + 4, `a passing note keeps clear of the message on the map (the note starts at ${note.y.toFixed(0)}; the message ends at ${m.b.toFixed(0)})`);
+}
 await page.click('[data-act="editTool"][data-tool="green"]');
-await page.mouse.click(180, 300);
+await page.mouse.click(140, 480);
 await shot('10a-editing');
 await page.click('[data-act="editDone"]');
 assert.notEqual(await text('#yard .pin .num'), '–');
@@ -783,14 +915,22 @@ await page.click('[data-act="menu"]');
 await page.click('#sheet [data-act="settings"]'); await shot('10b-settings');
 await page.check('[data-set="preview"]');
 await page.click('#sheet [data-act="closeSheet"]');
-assert.match(await text('#note'), /Measured from the tee/);
+assert.equal(await text('#note'), 'From the tee');
+assert.equal(await page.getAttribute('#note', 'aria-label'), 'Measured from the tee');
 assert.equal(await text('#yard .pin .num'), '411');      // 376 m: the full hole
+assert.equal(await flat('[data-act="score"]'), 'Score +1 thru 1');
 
 // From the tee the whole hole is on screen, pond included. Places are found from the picture's two marks.
+// The map is drawn out to half the size first (as a pinch would), to bring the ground beside the picture into view.
 const fromMarks = (png) => frame(centroid(png, MARKS[0].colour), MARKS[0], centroid(png, MARKS[1].colour), MARKS[1]);
 {
   await seen(MARKS[0].colour);
+  await page.mouse.move(270, 420);   // drawn out about a point on the right, so the ground left of the picture comes into view
+  await page.mouse.wheel(0, 500);
+  await page.waitForSelector('[data-act="recenter"]');
+  await page.waitForTimeout(600);
   const png = await grab(), at = fromMarks(png);
+  await shot('10c-from-the-tee-drawn-out');
   assert.deepEqual(colourAt(png, at(158, 30)), rgb(PIC_BASE), 'no blue shape over a pond the picture already shows');
   assert.ok(ringShare(png, at(150, 30), 15 * at.perM, '#b3261e', 200, 340) >= 0.8, 'the red penalty line round the pond is still drawn');
   ok('on a hole picture the red line round water stays, without the blue shape');
@@ -814,10 +954,12 @@ const fromMarks = (png) => frame(centroid(png, MARKS[0].colour), MARKS[0], centr
   await setHolePictures(true);
   await seen(MARKS[0].colour);
   ok('hole pictures can be switched off and on in Settings; off is the old map');
+  await page.click('[data-act="recenter"]');
+  await page.waitForFunction(() => !document.querySelector('[data-act="recenter"]'));
 }
 await page.click('[data-act="placeMe"]');
 await page.mouse.click(170, 480);
-assert.match(await text('#note'), /Measured from your marker/);
+assert.equal(await text('#note'), 'From your marker');
 await page.waitForTimeout(300);
 await shot('11-preview-mode');
 ok('preview mode: from the tee reads 411, then follows a hand-placed marker');
@@ -852,6 +994,7 @@ await page.click('#sheet [data-act="scorecard"]');
 assert.match(await flat('#sheet'), /\+1 thru 1/i);
 await page.click('#sheet [data-act="finish"]');
 await page.waitForSelector('[data-act="viewRound"]');
+assert.match(await flat('#home .round'), /Blue tees, 1 hole/);
 await page.waitForTimeout(2800);
 await shot('12-home-after-round');
 ok('round, course map and edits survive a reload; ending a round in progress asks twice; finishing files it');

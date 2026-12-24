@@ -20,17 +20,24 @@
 
 <section id="play" class="screen" hidden>
   <canvas id="map" aria-label="Hole map"></canvas>
-  <header id="top"></header>
+  <button id="menu" data-act="menu" aria-label="Menu"></button>
   <div id="banner" hidden></div>
-  <footer id="dock">
+  <aside id="side" aria-label="Yardages and score">
+    <div id="info">
+      <div id="hole"></div>
+      <div id="yard" role="group" aria-label="Distance to the green"></div>
+      <p id="note"></p>
+    </div>
+    <div id="work">
+      <div id="acts"></div>
+      <nav id="nav" aria-label="Holes"></nav>
+    </div>
+  </aside>
+  <div id="corner">
     <div id="tools"></div>
-    <div id="credit"></div>
-    <div id="yard"></div>
-    <p id="note" class="note"></p>
-    <div id="chips"></div>
     <div id="key" hidden></div>
-    <div id="bar"></div>
-  </footer>
+    <div id="credit"></div>
+  </div>
 </section>
 
 <div id="scrim" data-act="closeSheet" hidden></div>

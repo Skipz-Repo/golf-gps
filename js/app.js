@@ -1,6 +1,6 @@
 // Screens and wiring. The maths lives in geo.js / course.js / score.js.
 
-import { distance, toYards, apart } from './geo.js';
+import { distance, toYards, apart, keepIn } from './geo.js';
 import { teePoint, greenCenter, greenRing, greenYardages, hazardsInPlay, frameHole, defaultName } from './course.js';
 import { fetchCourseShapes, parseOverpass } from './osm.js';
 import { DEFAULT_CLUBS, newRound, totals, formatToPar, shotLengths, clubStats } from './score.js';
@@ -28,6 +28,10 @@ const ICON = {
   minus: svg('<path d="M6 12h12"/>', 2.6),
   plus: svg('<path d="M6 12h12M12 6v12"/>', 2.6),
 };
+
+// The parts of the hole screen that never change are drawn once.
+$('#menu').innerHTML = ICON.menu;
+$('#nav').innerHTML = `<button data-act="prev" aria-label="Previous hole">${ICON.prev}</button><button data-act="next" aria-label="Next hole">${ICON.next}</button>`;
 
 const S = {
   settings: store.loadSettings(),
@@ -343,56 +347,44 @@ function renderPlay() {
   const n = cur(), c = S.course, r = rec(), L = S.live;
   const t = totals(S.round, c), tee = chosenTee();
 
-  setHTML($('#top'), `
-    <button class="icon" data-act="menu" aria-label="Menu">${ICON.menu}</button>
+  // Top right: the hole, and its three yardages stacked as they lie on the map, the back of the green at the top.
+  setHTML($('#hole'), `
     <div class="marker" style="--tee:${esc(tee.color)};--tee-ink:${inkOn(tee.color)}" role="img" aria-label="Hole ${n}, ${esc(tee.name)} tees"><span class="num">${n}</span></div>
-    <div class="facts"><b>Par ${c.par[n - 1]}</b><span>${cardYards(tee.yards[n - 1])} ${unitWord()}, handicap ${c.handicap.men[n - 1]}</span></div>
-    <div class="run">${t.played ? `<span class="num">${formatToPar(t.toPar)}</span><span>thru ${t.played}</span>` : ''}</div>`);
-
+    <b>Par ${c.par[n - 1]}</b><span>${cardYards(tee.yards[n - 1])} ${unit()}</span>`);
   const y = L.y;
-  setHTML($('#yard'), `
-    <div class="fb"><span class="num${y ? '' : ' none'}">${fmt(y?.front)}</span><small>Front</small></div>
-    <div class="pin"><span class="num${y ? '' : ' none'}">${fmt(y?.center)}</span><small>${unit() === 'm' ? 'Metres' : 'Yards'} to the middle</small></div>
-    <div class="fb"><span class="num${y ? '' : ' none'}">${fmt(y?.back)}</span><small>Back</small></div>`);
+  const yardage = (cls, m, label) => `<div class="${cls}"><span class="num${y ? '' : ' none'}">${fmt(m)}</span><small>${label}</small></div>`;
+  setHTML($('#yard'), yardage('fb', y?.back, 'Back') + yardage('pin', y?.center, 'Middle') + yardage('fb', y?.front, 'Front'));
 
-  let note, warn = false;
-  if (!L.hole) note = 'No map for this hole';
-  else if (y?.onGreen) note = 'You are on the green';
-  else if (L.fromTee) note = 'Measured from the tee';
-  else if (S.settings.preview || !gpsUsable()) note = 'Measured from your marker';
-  else if (S.gps.acc > 15) { note = `Weak GPS, only within ${fmt(S.gps.acc)} ${unit()}`; warn = true; }
-  else note = `Measured from you, GPS within ${fmt(S.gps.acc)} ${unit()}`;
+  let note, say, warn = false; // a few words in the card; the whole sentence for a screen reader
+  if (!L.hole) [note, say] = ['No map', 'No map for this hole'];
+  else if (y?.onGreen) [note, say] = ['On the green', 'You are on the green'];
+  else if (L.fromTee) [note, say] = ['From the tee', 'Measured from the tee'];
+  else if (S.settings.preview || !gpsUsable()) [note, say] = ['From your marker', 'Measured from your marker'];
+  else if (S.gps.acc > 15) { note = `Weak GPS ±${fmt(S.gps.acc)} ${unit()}`; say = `Weak GPS, only within ${fmt(S.gps.acc)} ${unit()}`; warn = true; }
+  else { note = `GPS ±${fmt(S.gps.acc)} ${unit()}`; say = `Measured from you, GPS within ${fmt(S.gps.acc)} ${unit()}`; }
   const noteEl = $('#note');
   noteEl.textContent = note;
-  noteEl.className = warn ? 'note warn' : 'note';
+  noteEl.setAttribute('aria-label', say);
+  noteEl.className = warn ? 'warn' : '';
 
-  setHTML($('#chips'), L.hz.map((z) => {
-    const h = hazardText(z);
-    return `<span class="tag ${esc(z.type)}">${esc(h.label)}<span class="num">${h.nums}</span></span>`;
-  }).join(''));
-  // In the Green view the bottom panel explains the slope map instead of listing hazards.
+  // Bottom right, under the thumb: what is pressed during a hole.
   const slope = slopeShown();
-  setHTML($('#key'), slope ? `<div class="ramp" role="img" aria-label="The colours show height: blue is the lowest ground on the green, red the highest"><span>Low</span><i style="background:${RAMP_BAR}"></i><span>High</span></div>
-    <p>${esc(greens.words(slope, S.settings.units))} <em>A ball rolls from red towards blue. Longer arrows mean steeper.</em></p>` : '');
-  $('#key').hidden = !slope;
-  $('#chips').hidden = !!slope;
+  setHTML($('#acts'), [
+    !S.edit && slopeHere() ? `<button data-act="green" aria-pressed="${S.green}">Green</button>` : '',
+    `<button data-act="mark"><span>Mark shot${r.shots.length ? `<small>${r.shots.length} marked</small>` : ''}</span></button>`,
+    `<button class="primary" data-act="score"><span>Score${t.played ? `<small>${formatToPar(t.toPar)} thru ${t.played}</small>` : ''}</span></button>`,
+  ].join(''));
 
-  const scoreLine = r.strokes != null ? `${r.strokes}${r.putts != null ? `, ${r.putts} putt${r.putts === 1 ? '' : 's'}` : ''}` : 'not entered';
-  setHTML($('#bar'), `
-    <button data-act="prev" aria-label="Previous hole">${ICON.prev}</button>
-    <button class="primary" data-act="mark"><span>Mark shot<small>${r.shots.length ? `${r.shots.length} marked` : 'where you stand'}</small></span></button>
-    <button data-act="score"><span>Score<small>${scoreLine}</small></span></button>
-    <button data-act="next" aria-label="Next hole">${ICON.next}</button>`);
-
-  const buttons = [
+  // Bottom left: the map's own buttons, and in the Green view the key to its colours.
+  setHTML($('#tools'), [
     S.measure ? `<button data-act="clearMeasure">${ICON.close}Clear</button>` : '',
     canPlace() && !S.edit ? `<button data-act="placeMe" aria-pressed="${S.placing}">Place me</button>` : '',
     !S.auto ? `<button data-act="recenter">${ICON.target}Re-center</button>` : '',
-    !S.edit && slopeHere() ? `<button data-act="green" aria-pressed="${S.green}">Green</button>` : '',
-  ].filter(Boolean);
-  setHTML($('#tools'), (slope ? buttons.reverse() : buttons).join(''));
-  $('#tools').classList.toggle('abreast', !!slope); // side by side under the green, so they do not cover it
-  $('#credit').style.maxWidth = slope ? `min(var(--most), calc(100% - ${$('#tools').offsetWidth + 26}px))` : ''; // the small print keeps to the left of them, and of the middle
+  ].join(''));
+  $('#tools').classList.toggle('abreast', !!slope);
+  setHTML($('#key'), slope ? `<div class="ramp" role="img" aria-label="The colours show height: blue is the lowest ground on the green, red the highest"><span>Low</span><i style="background:${RAMP_BAR}"></i><span>High</span></div>
+    <p>${esc(greens.words(slope, S.settings.units))}</p><p class="how">A ball rolls from red towards blue. Longer arrows mean steeper.</p>` : '');
+  $('#key').hidden = !slope;
 
   let banner = '';
   if (S.edit) {
@@ -402,8 +394,8 @@ function renderPlay() {
       <div class="tools">${tools}<button data-act="editList">Remove</button><button data-act="editDone">Done</button></div>`;
   } else if (S.placing) {
     banner = 'Tap the map where you want to stand.';
-  } else if (slopeShown()) {
-    banner = ''; // the Green view keeps the map clear: its key is in the bottom panel
+  } else if (slope) {
+    banner = ''; // the Green view keeps the map clear: its key is in the corner
   } else if (!L.hole) {
     banner = 'No map for this hole yet. Open the menu to download the course map, or choose Edit this hole to place the tee and green yourself.';
   } else if (S.settings.preview && !S.sim) {
@@ -416,24 +408,33 @@ function renderPlay() {
   const b = $('#banner');
   setHTML(b, banner);
   b.hidden = !banner;
-  b.style.top = `${$('#top').offsetHeight + 10}px`;
+  // A passing note ("Course map downloaded", "Tee placed") goes under the message, whichever of the two came up first.
+  document.documentElement.style.setProperty('--under', banner ? `${Math.round(b.getBoundingClientRect().bottom + 8)}px` : '0px');
 
   // A hole picture credits its own sources. Layers the index says are from those same sources are not named again.
   const pictured = S.map?.picture?.img ? S.maps : null, named = pictured?.covers || [];
   const layer = (l) => (l && !named.includes(l.id) ? l.credit : '');
-  if (S.map) S.map.inset = { top: $('#top').offsetHeight, bottom: $('#dock').offsetHeight - 26 }; // both are solid, but for the panel's rounded top corners, where the map shows
-  // A message that came or grew, or a taller bottom panel, has left the map less room than the hole was fitted
-  // into: fit it again, unless the golfer has moved the map. More room is left alone until the next fit, so the
-  // map does not rescale each time a hazard comes into the list under it and goes out again.
-  if (S.auto && S.map && S.room) { const p = pad(); if (p.top > S.room.top || p.bottom > S.room.bottom) reframe(); }
-  setHTML($('#credit'), [pictured?.credit, layer(S.map?.source), layer(S.map?.over), S.shapes?.source === 'osm' ? 'Shapes © OpenStreetMap contributors' : '', slopeShown() ? S.greens.credit : ''].filter(Boolean).map(esc).join('<br>'));
+  setHTML($('#credit'), [pictured?.credit, layer(S.map?.source), layer(S.map?.over), S.shapes?.source === 'osm' ? 'Shapes © OpenStreetMap contributors' : '', slope ? S.greens.credit : ''].filter(Boolean).map(esc).join('<br>'));
+  // A message that came or grew, or in the Green view a taller key, has left the map less room than the hole
+  // was fitted into: fit it again, unless the golfer has moved the map. More room is left alone until the next
+  // fit, so the map does not rescale each time something small comes and goes.
+  if (S.auto && S.map && S.room) { const p = pad(), was = S.room; if (p.top > was.top + 0.5 || p.bottom > was.bottom + 0.5 || p.right > was.right + 0.5) reframe(); }
   S.map?.render();
 }
 
+// The room the cards and messages take at each edge of the map; the hole is fitted into what is left.
 function pad() {
-  const b = $('#banner');
-  const tools = slopeShown() ? $('#tools').offsetHeight + 6 : 0; // in the Green view the buttons sit in a row under the green
-  return { top: $('#top').offsetHeight + (b.hidden ? 0 : b.offsetHeight + 10) + 18, bottom: $('#dock').offsetHeight + 16 + tools };
+  const box = (sel) => $(sel).getBoundingClientRect();
+  const map = box('#map');
+  const p = { top: 18, bottom: map.bottom - box('#work').bottom + 8, left: 0, right: map.right - box('#side').left + 8 };
+  const m = box('#menu'); // where the menu button is on the map, for the labels to keep off
+  p.menu = { x: (m.left + m.right) / 2 - map.left, y: (m.top + m.bottom) / 2 - map.top, w: m.width, h: m.height };
+  if (!$('#banner').hidden) p.top = box('#banner').bottom - map.top + 12;
+  if (slopeShown()) { // the Green view: below the menu button, and above the key and the one line kept for the map's own buttons
+    p.top = Math.max(p.top, box('#menu').bottom - map.top + 6);
+    p.bottom = map.bottom - box('#key').top + 56 + 6;
+  }
+  return p;
 }
 
 function reframe() {
@@ -442,7 +443,7 @@ function reframe() {
   const g = slopeShown();
   if (g) { // the Green view: the whole green, the way the hole is played, as large as the open part of the map allows
     const f = greens.frame(g);
-    S.map.fit({ center: greens.place(g, f.x, f.y), bearing: g.up, span: f.deep, wide: f.wide, fill: 0.86, least: 15 }, pad());
+    S.map.fit({ center: greens.place(g, f.x, f.y), bearing: g.up, span: f.deep, wide: f.wide, fill: 0.86, least: 15 }, S.room);
     S.framedAt = playerPos();
     return;
   }
@@ -450,8 +451,10 @@ function reframe() {
   const me = playerPos();
   const f = h && frameHole(h, me);
   const pic = S.map.picture;
-  if (f) S.map.fit({ ...f, fill: 0.96 }, pad()); // that stretch fills the open part of the map: the hole, and little else
-  else if (pic) S.map.fit({ center: pic.centre, bearing: pic.up, span: pic.h * pic.mpp * 0.7 }, pad()); // no tee or green yet: show the picture to place them on
+  // That stretch fills the height of the map: the hole, and little else. Close to the green the map stops
+  // closing in once 45 m of ground fit across, so the green and what lies beside it stay in view.
+  if (f) S.map.fit({ ...f, wide: 45, fill: 0.96 }, S.room);
+  else if (pic) S.map.fit({ center: pic.centre, bearing: pic.up, span: pic.h * pic.mpp * 0.7 }, S.room); // no tee or green yet: show the picture to place them on
   else S.map.setView({ center: (h && teePoint(h)) || me || S.course.approxCenter, zoom: 16.5, bearing: 0 });
   S.framedAt = me;
 }
@@ -623,11 +626,15 @@ function drawOverlay(ctx, v) {
 
   if (!slope) { // one label per hazard, sitting on its near edge; not in the Green view, which is for reading the green
     ctx.font = `700 15px ${NUM_FONT}`;
+    // While the hole is fitted to the screen, a label that would be cut by the edge of the map, or lie under the
+    // cards or the menu button, is brought in sideways until it is whole. A map the golfer has moved is left as it is.
+    const room = S.auto && S.room ? { left: 0, right: v.w - S.room.right + 8 } : null;
     const labels = hz.slice(0, 4).filter((z) => z.reachPoint).map((z) => {
       const q = P(z.reachPoint), text = z.runs ? fmt(z.reach) : hazardText(z).nums;
-      return { x: q.x, y: q.y, w: ctx.measureText(text).width + 29, h: 25, text, dot: z.type === 'bunker' ? SAND : WATER };
+      const label = { x: q.x, y: q.y, w: ctx.measureText(text).width + 29, h: 25, text, dot: z.type === 'bunker' ? SAND : WATER };
+      return room ? keepIn(label, room, S.room.menu) : label;
     });
-    // nearest first: a label that would lie on a nearer one is left off the map (the panel below still lists it)
+    // nearest first: a label that would lie on a nearer one is left off the map (the hole's menu still lists it)
     for (const i of apart(labels)) tag(ctx, labels[i].x, labels[i].y, labels[i].text, { dot: labels[i].dot, size: 15 });
   }
 
@@ -836,7 +843,13 @@ function sheetScorecard(round) {
 }
 
 function sheetMenu() {
-  openSheet('menu', `<h2>Hole ${cur()}</h2><p class="sub">${esc(S.course.name)}</p>
+  const n = cur(), c = S.course;
+  const ahead = (S.live?.hz || []).map((z) => {
+    const h = hazardText(z);
+    return `<span class="tag ${esc(z.type)}">${esc(h.label)}<span class="num">${h.nums}</span></span>`;
+  }).join('');
+  openSheet('menu', `<h2>Hole ${n}</h2><p class="sub">Par ${c.par[n - 1]}, ${cardYards(chosenTee().yards[n - 1])} ${unitWord()}, handicap ${c.handicap.men[n - 1]}</p>
+    ${ahead ? `<div class="ahead" role="group" aria-label="Hazards ahead, from where you stand">${ahead}</div>` : ''}
     <nav class="menu"><button class="btn" data-act="scorecard">Scorecard</button>
     <button class="btn" data-act="shots">Shots on this hole</button>
     <button class="btn" data-act="editHole">Edit this hole</button>
