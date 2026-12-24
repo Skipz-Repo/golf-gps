@@ -78,6 +78,9 @@ export function makeFixture() {
   // Hole 2: drawn the wrong way round (green first) to check it gets flipped.
   elements.push(way({ golf: 'hole', ref: '2', par: '4' }, [G2, T2]));
   elements.push(way({ golf: 'green' }, circle(G2, 10), true));
+  // Two small bunkers side by side, 12 m apart, left of the line 250 m out and away from hole 1:
+  // from the tee their yardage labels would lie on top of each other on the map.
+  for (const off of [14, 26]) elements.push(way({ golf: 'bunker' }, circle(destination(destination(T2, BRG2, 250), BRG2 - 90, off), 4, 12), true));
 
   // Hole 3: par 3 with no green mapped.
   elements.push(way({ golf: 'hole', name: 'Hole 3', par: '3' }, [T3, G3]));

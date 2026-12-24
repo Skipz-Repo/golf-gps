@@ -1,4 +1,4 @@
-// Green slope maps: how steep each green is and which way a ball rolls on it.
+// Green maps: how high each part of a green is, how steep, and which way a ball rolls on it.
 //
 // The numbers come from courses/<course>.greens.json, which is worked out from the surveyed
 // ground heights by green_slopes.py (kept with the hole-picture scripts, outside this
@@ -13,17 +13,17 @@
 
 import { fromLocal } from './geo.js';
 
-export const EDGES = [1, 2, 3, 4, 6];   // per cent: where one colour step ends and the next begins
-// One family of colour that only ever gets darker, ivory to oxblood, so the steps can still be
-// told apart by someone who does not see red and green as different.
-export const COLOURS = ['#f3eee1', '#ead9a6', '#dcb866', '#cf8f3f', '#b5582a', '#7a2a1e'];
+export const EDGES = [1, 2, 3, 4, 6];   // per cent: the bands of steepness the survey file counts in
 export const STEPS = ['under 1%', '1 to 2%', '2 to 3%', '3 to 4%', '4 to 6%', 'over 6%'];
-export const INK = '#0b2c20';
-export const IVORY = '#f3eee1';
+// A green is coloured by height, the way a weather map colours temperature: blue for its lowest
+// ground, through green and yellow, to red for its highest. A ball rolls from red towards blue.
+// Someone who does not see red and green as different reads the arrows instead.
+export const RAMP = ['#2552c9', '#1d9be2', '#20c4ad', '#6bcf4d', '#f2e03c', '#f7a328', '#e4402c'];
+const LINE = [16, 24, 40];             // the ink of the height lines
 
 const RAD = Math.PI / 180;
 
-// Which colour step a steepness falls in: 0 (under 1%) to 5 (over 6%).
+// Which band a steepness falls in: 0 (under 1%) to 5 (over 6%).
 export function slopeStep(pct) {
   let i = 0;
   while (i < EDGES.length && pct >= EDGES[i]) i++;
@@ -94,10 +94,9 @@ export const place = (g, x, y) => fromLocal({ lat: g.lat, lon: g.lon }, { x, y }
 
 // Arrows showing which way a ball rolls: one every `every` metres in rows across the green as
 // the hole is played, with the middle of the green in the gap between four of them (the flag
-// is drawn there). Each is { x, y, dx, dy, len, step, light }: where it stands, the downhill
-// direction as (east, north), its length in metres (longer where steeper), its colour step,
-// and whether it should be drawn pale (on the two darkest colours). None is placed within
-// 0.9 m of the edge, or where the ground is as good as flat.
+// is drawn there). Each is { x, y, dx, dy, len, step }: where it stands, the downhill
+// direction as (east, north), its length in metres (longer where steeper) and its band of
+// steepness. None is placed within 0.9 m of the edge, or where the ground is as good as flat.
 export function arrows(g, every = 3) {
   const f = frame(g), { ux, uy, rx, ry } = axes(g);
   const clear = [[0, 0], [0.9, 0], [-0.9, 0], [0, 0.9], [0, -0.9]];
@@ -110,7 +109,7 @@ export function arrows(g, every = 3) {
       const s = at(g, x, y);
       if (s.pct < 0.5) continue;
       const step = slopeStep(s.pct), steep = s.pct / 100;
-      out.push({ x, y, dx: -s.sx / steep, dy: -s.sy / steep, len: Math.min(2.3, 0.9 + 0.33 * s.pct), step, light: step >= 4 });
+      out.push({ x, y, dx: -s.sx / steep, dy: -s.sy / steep, len: Math.min(2.3, 0.9 + 0.33 * s.pct), step });
     }
   }
   return out;
@@ -129,7 +128,30 @@ export function arrowShape(a, width = 0.16, head = 0.62) {
   };
 }
 
-const rgb = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+// The colour for a height, given as its share of the way from the green's lowest ground (0) to
+// its highest (1): red, green and blue, each 0 to 255. Neighbouring colours of RAMP are mixed
+// as light mixes, which keeps the run between them clean instead of muddy.
+const toLight = (v) => ((v /= 255) <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+const fromLight = (v) => Math.round(255 * (v <= 0.0031308 ? v * 12.92 : 1.055 * v ** (1 / 2.4) - 0.055));
+const STOPS = RAMP.map((hex) => [1, 3, 5].map((i) => toLight(parseInt(hex.slice(i, i + 2), 16))));
+export function heightColour(share) {
+  const t = Math.min(1, Math.max(0, share)) * (STOPS.length - 1), i = Math.min(STOPS.length - 2, Math.floor(t)), f = t - i;
+  return STOPS[i].map((v, k) => fromLight(v + (STOPS[i + 1][k] - v) * f));
+}
+
+// The lowest and the highest ground inside the green's outline, in metres.
+export function heights(g) {
+  let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity, low = Infinity, high = -Infinity;
+  for (let i = 0; i < g.ring.length; i += 2) {
+    x0 = Math.min(x0, g.ring[i]); x1 = Math.max(x1, g.ring[i]); y0 = Math.min(y0, g.ring[i + 1]); y1 = Math.max(y1, g.ring[i + 1]);
+  }
+  for (let y = y0; y <= y1; y += 0.25) for (let x = x0; x <= x1; x += 0.25) {
+    if (!inside(g, x, y)) continue;
+    const z = read(g, g.z, x, y) / 1000;
+    low = Math.min(low, z); high = Math.max(high, z);
+  }
+  return low <= high ? { low, high } : { low: 0, high: 0 };
+}
 
 // One grid of values smoothed out to a value for every pixel: first along each row of the
 // grid, then down the columns.
@@ -151,13 +173,13 @@ function spread(g, field, at) {
   return out;
 }
 
-// The slope map as a picture, north at the top, `ppm` pixels to the metre: every pixel in the
-// colour of its steepness, with a faint darker line wherever the ground passes another
-// `lineEvery` metres of height. Gives { w, h, ppm, left, top, data }: `left` is how far east of
-// the green's middle the picture's left edge is, `top` how far north its top edge is, and
-// `data` is red, green, blue, alpha for each pixel, row by row. The picture is a box around
-// the green with half a metre to spare; whoever draws it cuts it to the outline.
-export function paint(g, ppm = 16, lineEvery = 0.1) {
+// The green as a picture, north at the top, `ppm` pixels to the metre: every pixel in the
+// colour of its height, with a fine dark line wherever the ground passes another `lineEvery`
+// metres of height. Gives { w, h, ppm, left, top, data }: `left` is how far east of the green's
+// middle the picture's left edge is, `top` how far north its top edge is, and `data` is red,
+// green, blue, alpha for each pixel, row by row. The picture is a box around the green with
+// half a metre to spare; whoever draws it cuts it to the outline.
+export function paint(g, ppm = 16, lineEvery = 0.05) {
   let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
   for (let i = 0; i < g.ring.length; i += 2) {
     x0 = Math.min(x0, g.ring[i]); x1 = Math.max(x1, g.ring[i]); y0 = Math.min(y0, g.ring[i + 1]); y1 = Math.max(y1, g.ring[i + 1]);
@@ -166,17 +188,20 @@ export function paint(g, ppm = 16, lineEvery = 0.1) {
   const art = { w: Math.ceil((x1 + 0.5 - left) * ppm), h: Math.ceil((top - (y0 - 0.5)) * ppm), ppm, left, top, cols: g.cols, rows: g.rows };
   const { w, h } = art, data = new Uint8ClampedArray(w * h * 4);
   const z = spread(g, g.z, art), sx = spread(g, g.sx, art), sy = spread(g, g.sy, art);
-  const colours = COLOURS.map(rgb), ink = rgb(INK), level = new Int32Array(w * h), mm = lineEvery * 1000;
-  for (let p = 0; p < w * h; p++) level[p] = Math.floor(z[p] / mm);
-  for (let j = 0, p = 0; j < h; j++) {
-    for (let i = 0; i < w; i++, p++) {
-      const c = colours[slopeStep(Math.hypot(sx[p], sy[p]) / 10)];
-      const line = (i > 0 && level[p] !== level[p - 1]) || (j > 0 && level[p] !== level[p - w]) ? 0.34 : 0;
-      data[p * 4] = c[0] + (ink[0] - c[0]) * line;
-      data[p * 4 + 1] = c[1] + (ink[1] - c[1]) * line;
-      data[p * 4 + 2] = c[2] + (ink[2] - c[2]) * line;
-      data[p * 4 + 3] = 255;
-    }
+  const { low, high } = heights(g), climb = (high - low) * 1000, mm = lineEvery * 1000;
+  // the colours, worked out once for 1025 heights; a green with no climb at all is the middle colour throughout
+  const table = new Uint8Array(1025 * 3);
+  for (let i = 0; i <= 1024; i++) table.set(heightColour(i / 1024), i * 3);
+  for (let p = 0; p < w * h; p++) {
+    const share = climb > 1 ? (z[p] - low * 1000) / climb : 0.5;
+    const c = Math.round(Math.min(1, Math.max(0, share)) * 1024) * 3;
+    // how many pixels this one is from the nearest line: its height off that line, over how fast the ground climbs here
+    const rise = Math.hypot(sx[p], sy[p]) / ppm;   // millimetres a pixel (the slopes are in tenths of a per cent, which is mm a metre)
+    const line = rise > 0.05 ? 0.42 * Math.min(1, Math.max(0, 1.2 - Math.abs(z[p] - Math.round(z[p] / mm) * mm) / rise)) : 0;
+    data[p * 4] = table[c] + (LINE[0] - table[c]) * line;
+    data[p * 4 + 1] = table[c + 1] + (LINE[1] - table[c + 1]) * line;
+    data[p * 4 + 2] = table[c + 2] + (LINE[2] - table[c + 2]) * line;
+    data[p * 4 + 3] = 255;
   }
   return { w, h, ppm, left, top, data };
 }

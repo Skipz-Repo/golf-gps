@@ -199,3 +199,14 @@ export function metresPerPixel(lat, z) {
 export function angleDiff(a, b) {
   return ((a - b + 540) % 360) - 180;
 }
+
+// Labels drawn on the map, given most important first as boxes { x, y, w, h } (middle and size,
+// in pixels): which of them to draw, so that none lies on one already drawn. They keep `gap`
+// pixels apart.
+export function apart(boxes, gap = 4) {
+  const kept = [];
+  boxes.forEach((b, i) => {
+    if (kept.every((k) => Math.abs(b.x - boxes[k].x) >= (b.w + boxes[k].w) / 2 + gap || Math.abs(b.y - boxes[k].y) >= (b.h + boxes[k].h) / 2 + gap)) kept.push(i);
+  });
+  return kept;
+}

@@ -133,14 +133,63 @@ purpose fourteen ways, one at a time
 colour, the fairway tint laid over the colours, the slope file not kept on the
 phone, and so on), and the tests caught each one.
 
+The version with the Green view was then checked on the live https address on
+2026-12-24, after it was published: a test browser holding the version before
+it moved to the new one 3.4 seconds after opening and kept its 18 pictures;
+with the network cut the home screen was up in 0.3 seconds and the Green view
+came up on all 18 holes. Its owner then looked at the Green button on his own
+iPhone and said it looks right.
+
+The Daylight look (white panels, navy figures, one yellow; greens coloured by
+height; the hole fills the map, with the photo around a hole picture faded
+back), checked on 2026-12-24 before it was published. Each new check was
+written first and seen to fail before the code was changed. In desktop Chrome
+at iPhone size, on the real course: the home screen; all 18 holes from the
+tee and all 18 greens, by eye; holes 9 and 13 from 98 yards; the score sheet,
+menu, scorecard and settings. A test browser holding the version that was
+live (22 files, with its fonts) was given this one: it was in the new look
+2.9 seconds after opening, with one reload, kept its 18 pictures, held the
+new set of 18 files and asked for no font; then, with the network cut, the
+home screen was up at once and all 18 holes showed their picture and their
+Green view. In the
+iPhone Simulator's Safari (iOS 27.3, as a web page, not from the home screen):
+the home screen, hole 1 from the tee and its Green view. That run showed a
+message across the top of the map lying over the flag once it grew to three
+lines; the hole is now fitted again whenever a message, or a taller bottom
+panel, leaves the map less room than it was fitted into.
+
+An independent review of the Daylight change (2026-12-24, before it was
+published) found nothing that breaks the app or shows a wrong number. It
+worked through all 18 real greens (no arrow points uphill on the painted
+heights; the highest ground is red or orange and the lowest blue on every
+one) and walked three holes in 3 m steps (the golfer's dot never under the
+bottom panel, the green never under the top bar). Five things it found were
+fixed before publishing, each with a check written first and seen to fail:
+standing still by a green, the map rescaled each time a hazard came into the
+list under it and went out again; beside the flag the whole-hole map swung
+round to face the flag instead of keeping the way the hole is played; the
+small print in the corner of the map lay over the golfer's own dot;
+"Start a new round" had no button shape while a round was open; and the hole
+editor's buttons were 42 px tall, not 44. The reviewer also broke the new
+code on purpose twelve ways in scratch copies: ten were caught by a test at
+once, and checks were added for the other two (a map the golfer has moved is
+left alone; a green's lowest and highest ground are taken inside its outline
+only). Left as found: while a hole picture is loading the ground is pale and
+the white tee and route lines do not show on it; the shot track is drawn over
+hazard labels; adjoining double-bogey squares touch on the scorecard; the
+checks on the typefaces test the faces asked for, not the face drawn; with
+the map fitted for a tall bottom panel it stays a little smaller than it
+could be until the golfer has walked 6 m.
+
 Not yet checked: the course map download against the real Redwood Canyon data
-in OpenStreetMap; real GPS on the course; anything on a real iPhone, including
-whether Safari keeps the saved hole pictures and the app's own files, and how
-sharp the pictures look there; the app opened from the home-screen icon, which
-keeps its own storage. The slope maps have not been compared with the greens
-on the course; the flag on the map is the middle of the mapped green, not
-where the hole is cut that day; and this version (with the Green view) has not
-been tried on the live https address.
+in OpenStreetMap; real GPS on the course; on a real iPhone, whether Safari
+keeps the saved hole pictures and the app's own files, how sharp the pictures
+look there, and the app opened from the home-screen icon, which keeps its own
+storage. The slope maps have not been compared with the greens on the course;
+the flag on the map is the middle of the mapped green, not where the hole is
+cut that day. When this was written the Daylight look had not been tried on
+the live https address or on a real phone, on a phone without DIN Alternate
+and Avenir Next, or on a screen 320 points wide.
 
 ## Layout
 
@@ -151,11 +200,10 @@ been tried on the live https address.
 - `js/holemaps.js`: the drawn hole pictures: where each sits on the ground, and
   saving them on the phone
 - `js/greens.js`: the green slope maps: reading the slope file, smoothing
-  between its values, the colour steps, the arrows and the painting
+  between its values, the height colours, the arrows and the painting
 - `courses/`: scorecard data, one file per course; `<course>.holemaps.json` and
   `<course>/holes/` are that course's hole pictures; `<course>.greens.json` is
   its green slopes
-- `fonts/`: the two bundled typefaces and their licences
 - `sw.js`: keeps the app's own files on the phone and answers from there;
   `tests/stamp.mjs` writes its stamp (see "Publishing a change")
 - `docs/design.md`: why it is built this way and what comes later
@@ -184,17 +232,23 @@ Course shapes are © OpenStreetMap contributors (ODbL).
    is saved in Settings, otherwise the course's own free source (California
    NAIP 2022 at 60 cm for Redwood Canyon), otherwise USGS photos at 2 m.
 2. Terrain from the USGS 3DEP laser survey, blended over the photo: shading, or
-   slope colours. The Terrain button on the hole screen switches between them.
-3. Drawn outlines, yardage tags, the flag and the GPS dot.
+   slope colours. "Terrain over the photo" in Settings chooses between them, or
+   turns it off.
+3. Drawn outlines, yardage labels, the flag and the GPS dot. A label that would
+   lie on top of a nearer hazard's label is left off the map; the panel below
+   still lists that hazard.
 4. The Green view. The Green button on the hole screen (shown when the course
    has a slope file with that hole in it) closes the map in on the green,
-   turned the way the hole is played, and draws its slope map: six colour
-   steps from ivory to oxblood (under 1, 1 to 2, 2 to 3, 3 to 4, 4 to 6 and
-   over 6 per cent), an arrow every 3 m pointing downhill, longer where
-   steeper, and a faint line every 10 cm of height. The bottom panel shows the
-   key and a line such as "High back, low front: 1.7 ft of fall." Tap Green
-   again, or change hole, to go back. The pale disc that shows how sure the
-   GPS is becomes a ring there, so it does not tint the colours under it. The
+   turned the way the hole is played, and draws it coloured by height: blue
+   for the lowest ground on that green, through green and yellow, to red for
+   the highest, with a white arrow every 3 m pointing downhill, longer where
+   steeper, and a fine line every 5 cm of height. The colours run from the
+   lowest to the highest point of each green, so they show which way it
+   falls, not how much: the arrows, the lines and the words do that. The
+   bottom panel shows the key (Low to High) and a line such as "High back, low
+   front: 1.7 ft of fall." Tap Green again, or change hole, to go back. The
+   pale disc that shows how sure the GPS is becomes a white ring there, so it
+   does not tint the colours under it. The
    green is turned to the straight line from tee to green, which on a dogleg
    is not quite the line in from the fairway. `courses/<course>.greens.json` holds,
    for each green, its outline and a value every metre: height in millimetres
@@ -210,5 +264,6 @@ Each real source was looked at over Redwood Canyon on 2026-12-23. The blended
 result and the keyed Esri address have not been tried on a phone yet.
 
 Photo credits: USDA NAIP via California Department of Fish and Wildlife; USDA,
-USGS The National Map (photos, terrain and the green slopes); Esri and its imagery partners when a key is used. Fonts: Cardo and Montserrat, both under the SIL Open
-Font License (see `fonts/`).
+USGS The National Map (photos, terrain and the green slopes); Esri and its imagery partners when a key is used. No font files are bundled: figures are set in
+DIN Alternate and words in Avenir Next, which every iPhone has; another phone
+uses its own plain sans.

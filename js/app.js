@@ -1,18 +1,21 @@
 // Screens and wiring. The maths lives in geo.js / course.js / score.js.
 
-import { distance, toYards } from './geo.js';
+import { distance, toYards, apart } from './geo.js';
 import { teePoint, greenCenter, greenRing, greenYardages, hazardsInPlay, frameHole, defaultName } from './course.js';
 import { fetchCourseShapes, parseOverpass } from './osm.js';
 import { DEFAULT_CLUBS, newRound, totals, formatToPar, shotLengths, clubStats } from './score.js';
 import * as store from './store.js';
-import { sourceFor, OVERLAYS, LAYER_ORDER } from './tiles.js';
+import { sourceFor, OVERLAYS } from './tiles.js';
 import { MapView } from './mapview.js';
 import { keptIndex, latestIndex, pictureUrl, savedCount, saveAll, saveBlocked, openPicture, allInPicture } from './holemaps.js';
 import * as greens from './greens.js';
 
 const COURSE_IDS = ['redwood-canyon'];
-const INK = '#0b2c20', PAPER = '#ffffff', STAKE = '#b3261e', WATER = '#3f86c9', SAND = '#d9c48a';
-const NUM_FONT = 'Cardo, "Iowan Old Style", Palatino, Georgia, serif';
+// The Daylight look (the plan is at the top of css/app.css): navy ink on white, one yellow, and colour kept for data.
+// On the map the penalty red, the water blue and the flag are kept well away from the colours a green is painted in.
+const INK = '#0e2238', PAPER = '#ffffff', STAKE = '#b3261e', WATER = '#3f86c9', SAND = '#dcc385', YELLOW = '#ffc928', FLAG = '#e0234f';
+const EDGE = 'rgba(10,20,32,0.55)';   // the dark edge that keeps a pale mark readable on any ground
+const NUM_FONT = '"DIN Alternate", "Bahnschrift", "sans-serif-condensed", "Helvetica Neue", Arial, sans-serif';
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const svg = (d, w = 2.2) => `<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
@@ -342,19 +345,15 @@ function renderPlay() {
 
   setHTML($('#top'), `
     <button class="icon" data-act="menu" aria-label="Menu">${ICON.menu}</button>
-    <div class="marker" style="--tee:${esc(tee.color)};--tee-ink:${inkOn(tee.color)};--stitch:${inkOn(tee.color) === INK ? 'rgba(11,44,32,0.22)' : 'rgba(255,255,255,0.32)'}" role="img" aria-label="Hole ${n}, ${esc(tee.name)} tees"><span class="num">${n}</span></div>
-    <dl class="facts">
-      <div><dt>Par</dt><dd class="num">${c.par[n - 1]}</dd></div>
-      <div><dt>${unit() === 'm' ? 'Metres' : 'Yards'}</dt><dd class="num">${cardYards(tee.yards[n - 1])}</dd></div>
-      <div><dt>Handicap</dt><dd class="num">${c.handicap.men[n - 1]}</dd></div>
-    </dl>
+    <div class="marker" style="--tee:${esc(tee.color)};--tee-ink:${inkOn(tee.color)}" role="img" aria-label="Hole ${n}, ${esc(tee.name)} tees"><span class="num">${n}</span></div>
+    <div class="facts"><b>Par ${c.par[n - 1]}</b><span>${cardYards(tee.yards[n - 1])} ${unitWord()}, handicap ${c.handicap.men[n - 1]}</span></div>
     <div class="run">${t.played ? `<span class="num">${formatToPar(t.toPar)}</span><span>thru ${t.played}</span>` : ''}</div>`);
 
   const y = L.y;
   setHTML($('#yard'), `
-    <div class="fb"><span class="num${y ? '' : ' none'}">${fmt(y?.front)}</span><small>front</small></div>
-    <div class="pin"><span class="num${y ? '' : ' none'}">${fmt(y?.center)}</span><small>${unitWord()} to the middle</small></div>
-    <div class="fb"><span class="num${y ? '' : ' none'}">${fmt(y?.back)}</span><small>back</small></div>`);
+    <div class="fb"><span class="num${y ? '' : ' none'}">${fmt(y?.front)}</span><small>Front</small></div>
+    <div class="pin"><span class="num${y ? '' : ' none'}">${fmt(y?.center)}</span><small>${unit() === 'm' ? 'Metres' : 'Yards'} to the middle</small></div>
+    <div class="fb"><span class="num${y ? '' : ' none'}">${fmt(y?.back)}</span><small>Back</small></div>`);
 
   let note, warn = false;
   if (!L.hole) note = 'No map for this hole';
@@ -373,9 +372,8 @@ function renderPlay() {
   }).join(''));
   // In the Green view the bottom panel explains the slope map instead of listing hazards.
   const slope = slopeShown();
-  setHTML($('#key'), slope ? `<div class="steps" role="img" aria-label="How steep the green is, from under 1% to over 6%">${
-    greens.COLOURS.map((c, i) => `<span${i >= 4 ? ' class="dark"' : ''} style="background:${c}">${greens.STEPS[i].replace(' to ', '–')}</span>`).join('')}</div>
-    <p>${esc(greens.words(slope, S.settings.units))} <em>Arrows point downhill, longer where steeper.</em></p>` : '');
+  setHTML($('#key'), slope ? `<div class="ramp" role="img" aria-label="The colours show height: blue is the lowest ground on the green, red the highest"><span>Low</span><i style="background:${RAMP_BAR}"></i><span>High</span></div>
+    <p>${esc(greens.words(slope, S.settings.units))} <em>A ball rolls from red towards blue. Longer arrows mean steeper.</em></p>` : '');
   $('#key').hidden = !slope;
   $('#chips').hidden = !!slope;
 
@@ -391,11 +389,10 @@ function renderPlay() {
     canPlace() && !S.edit ? `<button data-act="placeMe" aria-pressed="${S.placing}">Place me</button>` : '',
     !S.auto ? `<button data-act="recenter">${ICON.target}Re-center</button>` : '',
     !S.edit && slopeHere() ? `<button data-act="green" aria-pressed="${S.green}">Green</button>` : '',
-    !S.edit && !slope ? `<button data-act="layer">Terrain: ${OVERLAYS[S.settings.layer]?.label || 'off'}</button>` : '',
   ].filter(Boolean);
   setHTML($('#tools'), (slope ? buttons.reverse() : buttons).join(''));
   $('#tools').classList.toggle('abreast', !!slope); // side by side under the green, so they do not cover it
-  $('#credit').style.maxWidth = slope ? `min(52%, calc(100% - ${$('#tools').offsetWidth + 26}px))` : ''; // the small print keeps to the left of them
+  $('#credit').style.maxWidth = slope ? `min(var(--most), calc(100% - ${$('#tools').offsetWidth + 26}px))` : ''; // the small print keeps to the left of them, and of the middle
 
   let banner = '';
   if (S.edit) {
@@ -419,12 +416,16 @@ function renderPlay() {
   const b = $('#banner');
   setHTML(b, banner);
   b.hidden = !banner;
-  b.style.top = `${$('#top').offsetHeight + 22}px`; // clears the tail of the ribbon
+  b.style.top = `${$('#top').offsetHeight + 10}px`;
 
   // A hole picture credits its own sources. Layers the index says are from those same sources are not named again.
   const pictured = S.map?.picture?.img ? S.maps : null, named = pictured?.covers || [];
   const layer = (l) => (l && !named.includes(l.id) ? l.credit : '');
-  if (S.map) S.map.inset = { top: $('#top').offsetHeight, bottom: $('#dock').offsetHeight }; // both are solid: no map shows through
+  if (S.map) S.map.inset = { top: $('#top').offsetHeight, bottom: $('#dock').offsetHeight - 26 }; // both are solid, but for the panel's rounded top corners, where the map shows
+  // A message that came or grew, or a taller bottom panel, has left the map less room than the hole was fitted
+  // into: fit it again, unless the golfer has moved the map. More room is left alone until the next fit, so the
+  // map does not rescale each time a hazard comes into the list under it and goes out again.
+  if (S.auto && S.map && S.room) { const p = pad(); if (p.top > S.room.top || p.bottom > S.room.bottom) reframe(); }
   setHTML($('#credit'), [pictured?.credit, layer(S.map?.source), layer(S.map?.over), S.shapes?.source === 'osm' ? 'Shapes © OpenStreetMap contributors' : '', slopeShown() ? S.greens.credit : ''].filter(Boolean).map(esc).join('<br>'));
   S.map?.render();
 }
@@ -432,11 +433,12 @@ function renderPlay() {
 function pad() {
   const b = $('#banner');
   const tools = slopeShown() ? $('#tools').offsetHeight + 6 : 0; // in the Green view the buttons sit in a row under the green
-  return { top: $('#top').offsetHeight + (b.hidden ? 0 : b.offsetHeight + 22) + 18, bottom: $('#dock').offsetHeight + 16 + tools };
+  return { top: $('#top').offsetHeight + (b.hidden ? 0 : b.offsetHeight + 10) + 18, bottom: $('#dock').offsetHeight + 16 + tools };
 }
 
 function reframe() {
   if (!S.map || !S.round) return;
+  S.room = pad(); // the room the map is being fitted into
   const g = slopeShown();
   if (g) { // the Green view: the whole green, the way the hole is played, as large as the open part of the map allows
     const f = greens.frame(g);
@@ -448,7 +450,7 @@ function reframe() {
   const me = playerPos();
   const f = h && frameHole(h, me);
   const pic = S.map.picture;
-  if (f) S.map.fit(f, pad());
+  if (f) S.map.fit({ ...f, fill: 0.96 }, pad()); // that stretch fills the open part of the map: the hole, and little else
   else if (pic) S.map.fit({ center: pic.centre, bearing: pic.up, span: pic.h * pic.mpp * 0.7 }, pad()); // no tee or green yet: show the picture to place them on
   else S.map.setView({ center: (h && teePoint(h)) || me || S.course.approxCenter, zoom: 16.5, bearing: 0 });
   S.framedAt = me;
@@ -477,31 +479,32 @@ function onMapTap(p) {
 
 // ---------- drawing on the map ----------
 
-// A small card-stock label with a number in it. `band` colours its left edge.
-function tag(ctx, x, y, text, { band = null, dark = false, size = 16 } = {}) {
+// A white pill with a number in it. `dot` puts a spot of that colour before the number.
+function tag(ctx, x, y, text, { dot = null, dark = false, size = 16 } = {}) {
   ctx.font = `700 ${size}px ${NUM_FONT}`;
-  const w = ctx.measureText(text).width + 12 + (band ? 4 : 0), h = size + 9;
-  const left = x - w / 2, top = y - h / 2;
-  ctx.fillStyle = dark ? INK : PAPER;
-  ctx.strokeStyle = dark ? PAPER : INK;
-  ctx.lineWidth = 1;
+  const h = size + 10, w = ctx.measureText(text).width + 18 + (dot ? 11 : 0), left = x - w / 2, top = y - h / 2;
   ctx.beginPath();
-  ctx.rect(left, top, w, h);
-  ctx.fill(); ctx.stroke();
-  if (band) { ctx.fillStyle = band; ctx.fillRect(left + 1, top + 1, 3, h - 2); }
+  if (ctx.roundRect) ctx.roundRect(left, top, w, h, h / 2); else ctx.rect(left, top, w, h);
+  ctx.save();
+  ctx.shadowColor = 'rgba(10,20,32,0.4)'; ctx.shadowBlur = 6; ctx.shadowOffsetY = 1;
+  ctx.fillStyle = dark ? INK : PAPER;
+  ctx.fill();
+  ctx.restore();
+  if (dot) { ctx.beginPath(); ctx.arc(left + 12, y, 4, 0, 7); ctx.fillStyle = dot; ctx.fill(); }
   ctx.fillStyle = dark ? PAPER : INK;
   ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-  ctx.fillText(text, x + (band ? 2 : 0), y + 1);
+  ctx.fillText(text, x + (dot ? 5.5 : 0), y + 1);
 }
 
-// The slope map of a green: its colours cut to the green's outline, then the arrows.
+// The map of a green: its height colours cut to the green's outline, a pale rim, then the arrows.
 // The colours are painted once for a green and kept; only their place on the screen changes.
+// They are painted at 32 pixels to the metre, about one for each pixel of a phone's screen.
 function drawSlope(ctx, v, g) {
   if (S.slopeArt?.g !== g) {
-    const art = greens.paint(g, 16), canvas = document.createElement('canvas');
+    const art = greens.paint(g, 32), canvas = document.createElement('canvas');
     canvas.width = art.w; canvas.height = art.h;
     canvas.getContext('2d').putImageData(new ImageData(art.data, art.w, art.h), 0, 0);
-    S.slopeArt = { g, canvas, ppm: art.ppm, left: art.left, top: art.top, arrows: greens.arrows(g).map((a) => ({ ...greens.arrowShape(a), light: a.light })) };
+    S.slopeArt = { g, canvas, ppm: art.ppm, left: art.left, top: art.top, arrows: greens.arrows(g).map((a) => greens.arrowShape(a)) };
   }
   const art = S.slopeArt;
   const P = ([x, y]) => v.project(greens.place(g, x, y));
@@ -516,19 +519,22 @@ function drawSlope(ctx, v, g) {
   ctx.translate(o.x, o.y);
   ctx.rotate(-v.bearing * Math.PI / 180);   // the painting has north at its top
   ctx.scale(perM / art.ppm, perM / art.ppm);
-  ctx.globalAlpha = 0.92;
   ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
   ctx.drawImage(art.canvas, art.left * art.ppm, -art.top * art.ppm);
   ctx.restore();
-  outline(); ctx.strokeStyle = INK; ctx.lineWidth = 2; ctx.stroke();
-  for (const a of art.arrows) {
-    ctx.strokeStyle = ctx.fillStyle = a.light ? greens.IVORY : INK;
-    ctx.lineWidth = Math.max(1.4, a.width * perM);
-    const from = P(a.shaft[0]), to = P(a.shaft[1]);
+  outline();
+  ctx.strokeStyle = EDGE; ctx.lineWidth = 5.5; ctx.stroke();
+  ctx.strokeStyle = '#f4f5f7'; ctx.lineWidth = 3.5; ctx.stroke();
+  // White arrows with a dark edge read on every colour. All the edges first, so no edge crosses a neighbour's white.
+  for (const white of [false, true]) for (const a of art.arrows) {
+    const from = P(a.shaft[0]), to = P(a.shaft[1]), wide = Math.max(1.6, a.width * perM);
+    ctx.strokeStyle = ctx.fillStyle = white ? '#ffffff' : 'rgba(10,20,32,0.7)';
+    ctx.lineWidth = white ? wide : wide + 2.2;
     ctx.beginPath(); ctx.moveTo(from.x, from.y); ctx.lineTo(to.x, to.y); ctx.stroke();
     ctx.beginPath();
     a.head.forEach((c, i) => { const q = P(c); i ? ctx.lineTo(q.x, q.y) : ctx.moveTo(q.x, q.y); });
     ctx.closePath(); ctx.fill();
+    if (!white) { ctx.lineWidth = 2.2; ctx.stroke(); }
   }
 }
 
@@ -541,7 +547,7 @@ function drawOverlay(ctx, v) {
     pts.forEach((p, i) => { const q = P(p); i ? ctx.lineTo(q.x, q.y) : ctx.moveTo(q.x, q.y); });
     if (close) ctx.closePath();
   };
-  const cased = (width, colour, casing = 'rgba(8,16,11,0.55)') => {
+  const cased = (width, colour, casing = EDGE) => {
     ctx.strokeStyle = casing; ctx.lineWidth = width + 2.4; ctx.stroke();
     ctx.strokeStyle = colour; ctx.lineWidth = width; ctx.stroke();
   };
@@ -563,7 +569,7 @@ function drawOverlay(ctx, v) {
         if (drawn && !wet) continue;
         trace(z.pts, true);
         if (!drawn) { ctx.fillStyle = wet ? 'rgba(63,134,201,0.45)' : 'rgba(217,196,138,0.6)'; ctx.fill(); }
-        ctx.strokeStyle = wet ? STAKE : '#7d6c36'; ctx.lineWidth = wet ? 2 : 1.3; ctx.stroke(); // red line = penalty area, as on the course card
+        ctx.strokeStyle = wet ? STAKE : '#8a7438'; ctx.lineWidth = wet ? 2 : 1.3; ctx.stroke(); // red line = penalty area, as on the course card
       } else if (z.shape === 'line') {
         trace(z.pts, false);
         ctx.strokeStyle = STAKE; ctx.lineWidth = 6; ctx.stroke();
@@ -601,25 +607,29 @@ function drawOverlay(ctx, v) {
   if (from && g) {
     const a = P(from), b = P(g);
     ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y);
-    cased(1.6, '#fff', 'rgba(8,16,11,0.4)');
+    cased(3, YELLOW); // the one yellow line: from where you stand to the flag
   }
   if (y?.frontPoint) for (const p of [y.frontPoint, y.backPoint]) {
     const q = P(p);
     ctx.beginPath(); ctx.arc(q.x, q.y, 3.6, 0, 7); ctx.fillStyle = '#fff'; ctx.fill();
     ctx.strokeStyle = INK; ctx.lineWidth = 1.2; ctx.stroke();
   }
-  if (g) { // the flag: the only yellow on the screen
+  if (g) { // the flag: a red no height colour comes near, edged in white so it shows on any of them
     const q = P(g);
     ctx.beginPath(); ctx.moveTo(q.x, q.y); ctx.lineTo(q.x, q.y - 20); cased(2, '#fff');
     ctx.beginPath(); ctx.moveTo(q.x, q.y - 20); ctx.lineTo(q.x + 13, q.y - 15); ctx.lineTo(q.x, q.y - 10); ctx.closePath();
-    ctx.fillStyle = '#ffd43b'; ctx.fill(); ctx.strokeStyle = INK; ctx.lineWidth = 1.2; ctx.stroke();
+    ctx.fillStyle = FLAG; ctx.fill(); ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.2; ctx.stroke();
   }
 
-  if (!slope) hz.slice(0, 4).forEach((z) => { // one label per hazard, sitting on its near edge; not in the Green view, which is for reading the green
-    if (!z.reachPoint) return;
-    const q = P(z.reachPoint), t = hazardText(z);
-    tag(ctx, q.x, q.y, z.runs ? fmt(z.reach) : t.nums, { band: z.type === 'bunker' ? '#b39a52' : STAKE, size: 15 });
-  });
+  if (!slope) { // one label per hazard, sitting on its near edge; not in the Green view, which is for reading the green
+    ctx.font = `700 15px ${NUM_FONT}`;
+    const labels = hz.slice(0, 4).filter((z) => z.reachPoint).map((z) => {
+      const q = P(z.reachPoint), text = z.runs ? fmt(z.reach) : hazardText(z).nums;
+      return { x: q.x, y: q.y, w: ctx.measureText(text).width + 29, h: 25, text, dot: z.type === 'bunker' ? SAND : WATER };
+    });
+    // nearest first: a label that would lie on a nearer one is left off the map (the panel below still lists it)
+    for (const i of apart(labels)) tag(ctx, labels[i].x, labels[i].y, labels[i].text, { dot: labels[i].dot, size: 15 });
+  }
 
   const shots = rec().shots;
   if (shots.length) {
@@ -652,9 +662,9 @@ function drawOverlay(ctx, v) {
   if (me) {
     const q = P(me);
     const acc = !S.settings.preview && gpsUsable() ? S.gps.acc / v.metresPerPixel() : 0;
-    if (acc > 12) { // how sure the GPS is: a pale disc, or in the Green view only a ring, so the slope colours under it stay the key's
+    if (acc > 12) { // how sure the GPS is: a pale disc, or in the Green view only a ring, so the height colours under it stay the key's
       ctx.beginPath(); ctx.arc(q.x, q.y, acc, 0, 7);
-      if (slope) { ctx.strokeStyle = 'rgba(47,140,255,0.9)'; ctx.lineWidth = 1.5; ctx.stroke(); }
+      if (slope) { ctx.strokeStyle = EDGE; ctx.lineWidth = 3.6; ctx.stroke(); ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.stroke(); }
       else { ctx.fillStyle = 'rgba(47,140,255,0.18)'; ctx.fill(); }
     }
     ctx.beginPath(); ctx.arc(q.x, q.y, 9.5, 0, 7); ctx.fillStyle = '#fff'; ctx.fill();
@@ -739,6 +749,9 @@ function refreshSheetOrHome() {
   if (S.sheet === 'courseMap') sheetCourseMap();
   if (!$('#home').hidden) renderHome();
 }
+
+// The key to the Green view: the map's own colours in one bar, lowest ground on the left.
+const RAMP_BAR = `linear-gradient(90deg, ${Array.from({ length: 25 }, (_, i) => `rgb(${greens.heightColour(i / 24).join(', ')}) ${(i / 0.24).toFixed(1)}%`).join(', ')})`;
 
 const SCORE_NAMES = { '-3': 'albatross', '-2': 'eagle', '-1': 'birdie', 0: 'par', 1: 'bogey', 2: 'double', 3: 'triple' };
 
@@ -849,7 +862,9 @@ function sheetSettings() {
     <label class="field"><span>Distances in</span><select data-set="units">${opt('yd', 'Yards', s.units)}${opt('m', 'Metres', s.units)}</select></label>
     ${S.maps ? `<label class="check"><span>Hole pictures<small>Use the drawn picture of each hole as the map. They are saved on this phone, so they work with no signal.</small></span><input type="checkbox" data-set="holePictures" ${s.holePictures ? 'checked' : ''}></label>` : ''}
     <label class="field"><span>Aerial photos</span><select data-set="imagery">${opt('best', 'Sharpest available', s.imagery)}${opt('naipca', 'California aerial photos, 60 cm', s.imagery)}${opt('usgs', 'USGS aerial photos, 2 m', s.imagery)}${opt('custom', 'My own tile address', s.imagery)}${opt('none', 'None, shapes only', s.imagery)}</select>
-      <small>Showing now: ${esc(sourceFor(s, S.course).label)}.${S.maps && s.holePictures ? ' With hole pictures on, the photo only shows around the picture.' : ''}</small></label>
+      <small>Showing now: ${esc(sourceFor(s, S.course).label)}.${S.maps && s.holePictures ? ' With hole pictures on, the photo only shows faintly around the picture.' : ''}</small></label>
+    <label class="field"><span>Terrain over the photo</span><select data-set="layer">${opt('shade', 'Hill shading', s.layer in OVERLAYS ? s.layer : 'off')}${opt('slope', 'Slope colours', s.layer)}${opt('off', 'Off', s.layer in OVERLAYS ? s.layer : 'off')}</select>
+      <small>From the USGS laser survey of the ground. It needs a signal${S.maps && s.holePictures ? ', and with hole pictures on, hill shading only shows around the picture' : ''}.</small></label>
     <label class="field"><span>Esri key, for the sharpest photos</span><input type="text" data-set="esriKey" value="${esc(s.esriKey)}" placeholder="Paste your key" autocapitalize="off" autocorrect="off" spellcheck="false">
       <small>Free at location.arcgis.com. With a key saved, Sharpest available uses Esri's photos, about a foot per pixel.</small></label>
     ${s.imagery === 'custom' ? `<label class="field"><span>Tile address</span><input type="url" data-set="customTiles" value="${esc(s.customTiles)}" placeholder="https://…/{z}/{x}/{y}.jpg" autocapitalize="off" autocorrect="off">
@@ -917,13 +932,6 @@ const A = {
   placeMe: () => { S.placing = !S.placing; renderPlay(); },
   clearMeasure: () => { S.measure = null; renderPlay(); },
   green: () => { S.green = !S.green; S.auto = true; renderPlay(); reframe(); },
-  layer: () => {
-    const i = LAYER_ORDER.indexOf(S.settings.layer in OVERLAYS ? S.settings.layer : 'off');
-    S.settings.layer = LAYER_ORDER[(i + 1) % LAYER_ORDER.length];
-    store.saveSettings(S.settings);
-    S.map.setOverlay(OVERLAYS[S.settings.layer] || null);
-    renderPlay();
-  },
   mark: () => {
     const me = playerPos();
     if (!me) return toast(canPlace() ? 'No position yet. Tap Place me, or wait for GPS.' : 'Waiting for GPS');
@@ -996,6 +1004,7 @@ document.addEventListener('change', (e) => {
   S.settings[k] = e.target.type === 'checkbox' ? e.target.checked : e.target.value.trim();
   store.saveSettings(S.settings);
   if (k === 'imagery' || k === 'customTiles' || k === 'esriKey') S.map?.setSource(sourceFor(S.settings, S.course));
+  if (k === 'layer') S.map?.setOverlay(OVERLAYS[S.settings.layer] || null);
   if (k === 'keepAwake' && inPlay()) keepAwake(S.settings.keepAwake);
   if (k === 'preview') S.auto = true;
   if (k === 'holePictures') showPicture();

@@ -126,18 +126,24 @@ export function defaultName(type) {
   return { bunker: 'Bunker', water: 'Water', creek: 'Creek', ob: 'Out of bounds' }[type] || 'Hazard';
 }
 
-// How to frame the hole on screen: where to look, which way is up, and how
-// many metres of ground the view must span top to bottom.
+// What the map should show for a hole: the stretch from where the golfer stands (or the tee,
+// when they are not on the hole) to the green, looking toward the green, with 8 m kept behind
+// them and 6 m beyond the back of the green. Gives the middle of that stretch, the direction
+// to look, and its length in metres.
 export function frameHole(hole, player, maxPlayerRange = 650) {
   const tee = teePoint(hole), green = greenCenter(hole);
   if (!green) return null;
   let from = tee || green;
   if (player && distance(player, green) < maxPlayerRange) from = player;
-  const span = Math.max(distance(from, green), 45);
+  const away = distance(from, green), length = Math.max(away, 45);
+  const toward = away > 5 ? bearing(from, green) : holeBearing(hole); // beside the flag, the way the hole is played
+  const ring = hole.green?.ring?.length ? hole.green.ring : null;
+  const behind = 8, beyond = (ring ? Math.max(...ring.map((p) => distance(green, p))) : hole.green?.radius || 12) + 6;
+  const middle = { lat: (from.lat + green.lat) / 2, lon: (from.lon + green.lon) / 2 };
   return {
-    center: { lat: (from.lat + green.lat) / 2, lon: (from.lon + green.lon) / 2 },
-    bearing: span > 5 && from !== green ? bearing(from, green) : holeBearing(hole),
-    span,
+    center: destination(middle, toward, (beyond - behind) / 2),
+    bearing: toward,
+    span: length + behind + beyond,
     following: from === player,
   };
 }

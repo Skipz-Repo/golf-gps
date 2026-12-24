@@ -62,6 +62,14 @@ test('distance to a path', () => {
   near(geo.distanceToPath(along1(260), path), 60, 0.05);
 });
 
+test('labels on the map: one that would lie on a nearer hazard\'s label is left out', () => {
+  const box = (x, y, w = 60, h = 26) => ({ x, y, w, h });   // its middle and its size
+  assert.deepEqual(geo.apart([box(100, 100), box(130, 110), box(100, 140), box(300, 100)]), [0, 2, 3]);
+  assert.deepEqual(geo.apart([box(0, 0), box(59, 0), box(61, 0)], 0), [0, 2], 'touching is allowed, overlapping is not');
+  assert.deepEqual(geo.apart([box(0, 0), box(61, 0)]), [0], 'by default labels keep 4 px apart');
+  assert.deepEqual(geo.apart([]), []);
+});
+
 test('overpass query names the centre and radius', () => {
   const q = overpassQuery({ lat: 37.7261, lon: -122.082 }, 1500);
   assert.match(q, /around:1500,37\.7261,-122\.082/);
@@ -97,6 +105,7 @@ test('import: hazards land on the right hole', () => {
   assert.equal(hole(1).hazards.find((h) => h.type === 'creek').name, 'San Leandro Creek');
   assert.equal(hole(1).fairways.length, 1);
   assert.equal(hole(1).teeBoxes.length, 1);
+  assert.deepEqual(types(2), ['bunker', 'bunker', 'creek', 'water']);   // its own pair of bunkers, side by side; the creek and hole 1's pond reach it too
   assert.equal(hole(3).hazards.filter((h) => h.type === 'bunker').length, 0);
 });
 
@@ -161,14 +170,21 @@ test('a creek running along the hole is reported as running, on its side', () =>
 
 test('framing: whole hole when far away, golfer-to-green when on the hole', () => {
   const far = frameHole(hole(1), geo.destination(T1, 180, 5000));
-  near(far.span, LEN1, 0.5);
+  near(far.span, LEN1 + 8 + 12 + 6, 0.5);   // 8 m behind the tee, and 6 m beyond the back of the 12 m green
   near(far.bearing, BRG1, 0.5);
   assert.equal(far.following, false);
   const on = frameHole(hole(1), along1(226));
-  near(on.span, 150, 0.5);
+  near(on.span, 150 + 8 + 12 + 6, 0.5);
   assert.equal(on.following, true);
+  near(geo.distance(on.center, along1(226 + 75 + 5)), 0, 0.5, 'the middle of the view sits between the two ends of that stretch');
+  near(geo.distance(frameHole(hole(3), geo.destination(G3, 170, 100)).center, geo.destination(G3, 170, 50 - 5)), 0, 0.5, 'a green with no outline is taken as 12 m to its back edge');
   near(holeBearing(hole(2)), 170, 0.5);
   near(geo.distance(hole(2).tee, hole(2).green.center), LEN2, 0.5);
+});
+
+test('framing: beside the flag the map keeps the way the hole is played, and does not swing round to face the flag', () => {
+  for (const side of [0, 90, 180, 270]) near(frameHole(hole(1), geo.destination(G1, side, 2)).bearing, BRG1, 0.5, `standing 2 m from the flag, on its ${side} side:`);
+  near(frameHole(hole(1), geo.destination(G1, 90, 30)).bearing, 270, 1, '30 m to the east, the view still looks from the golfer to the green:');
 });
 
 const course = { id: 't', name: 'Test', par: [4, 4, 3, 5, 3, 4, 3, 4, 5, 4, 4, 5, 3, 4, 4, 3, 4, 5] };
@@ -416,7 +432,7 @@ test('green slopes: on a made-up green that rises to the east, height, steepness
   const tilted = madeUpGreen({ z: (x, y) => 0.01 * (y + 10) });
   assert.ok(greens.at(tilted, 0, 5).z > greens.at(tilted, 0, -5).z + 0.09);
   assert.deepEqual([0, 0.99, 1, 1.99, 2, 3.5, 5.99, 6, 15].map(greens.slopeStep), [0, 0, 1, 1, 2, 3, 4, 5, 5]);
-  assert.equal(greens.COLOURS.length, 6); assert.equal(greens.STEPS.length, 6);
+  assert.equal(greens.STEPS.length, 6);
   assert.equal(greens.inside(g, 0, 7.9), true); assert.equal(greens.inside(g, 0, 8.1), false); assert.equal(greens.inside(g, -5.6, 5.6), true); assert.equal(greens.inside(g, -5.8, 5.8), false);
 });
 
@@ -431,10 +447,10 @@ test('green slopes: arrows stand 3 m apart as the hole is played, clear of the e
     assert.ok(Math.hypot(w.x, w.y) <= 8 - 0.9, 'an arrow keeps 0.9 m clear of the edge');
     near(w.dx, -1, 1e-9); near(w.dy, 0, 1e-9);          // west: downhill
     near(w.len, 0.9 + 0.33 * 2.5, 1e-9);
-    assert.equal(w.step, 2); assert.equal(w.light, false);
+    assert.equal(w.step, 2);
   }
   const steep = greens.arrows(madeUpGreen({ sy: () => 0.08 }));
-  assert.ok(steep.length > 0 && steep.every((w) => w.len === 2.3 && w.light === true && w.step === 5 && Math.abs(w.dy + 1) < 1e-9), 'on steep ground: longest, pale, pointing south');
+  assert.ok(steep.length > 0 && steep.every((w) => w.len === 2.3 && w.step === 5 && Math.abs(w.dy + 1) < 1e-9), 'on steep ground: longest, pointing south');
   assert.deepEqual(greens.arrows(madeUpGreen({ sx: () => 0.004 })), [], 'no arrows where it is as good as flat');
 });
 
@@ -447,26 +463,57 @@ test('green slopes: an arrow is drawn with its head at the downhill end', () => 
   assert.ok(s.width > 0.1 && s.width < 0.25);
 });
 
-test('green slopes: the painted colours sit where the ground is, north at the top, with a faint line every 10 cm of height', () => {
-  const hex = (d, i) => '#' + [d[i], d[i + 1], d[i + 2]].map((v) => v.toString(16).padStart(2, '0')).join('');
-  const pixel = (art, x, y) => (Math.floor((art.top - y) * art.ppm) * art.w + Math.floor((x - art.left) * art.ppm)) * 4;
-  // four quarters, each a different steepness: NE 8%, NW 3.5%, SW 1.5%, SE 0.4%
-  const quarters = madeUpGreen({ sx: (x, y) => (y > 0 ? (x > 0 ? 0.08 : 0.035) : (x > 0 ? 0.004 : 0.015)) });
-  const art = greens.paint(quarters, 8);
+test('green heights: the colours run from blue for the lowest ground, through green, to red for the highest', () => {
+  const hex = (c) => '#' + c.map((v) => v.toString(16).padStart(2, '0')).join('');
+  assert.equal(greens.RAMP.length, 7);
+  assert.equal(hex(greens.heightColour(0)), greens.RAMP[0]);
+  assert.equal(hex(greens.heightColour(0.5)), greens.RAMP[3]);
+  assert.equal(hex(greens.heightColour(1)), greens.RAMP[6]);
+  assert.equal(hex(greens.heightColour(-3)), greens.RAMP[0], 'nothing is bluer than the lowest');
+  assert.equal(hex(greens.heightColour(7)), greens.RAMP[6], 'nothing is redder than the highest');
+  for (let t = 0; t <= 1.0001; t += 0.05) {
+    const [r, g, b] = greens.heightColour(t);
+    assert.ok([r, g, b].every((v) => Number.isInteger(v) && v >= 0 && v <= 255));
+    if (t < 0.25) assert.ok(b > r + 80, `low ground is blue (${t.toFixed(2)}: ${r}, ${g}, ${b})`);
+    if (t > 0.4 && t < 0.6) assert.ok(g > r && g > b, `the middle is green (${t.toFixed(2)}: ${r}, ${g}, ${b})`);
+    if (t > 0.8) assert.ok(r > b + 80, `high ground is red or orange (${t.toFixed(2)}: ${r}, ${g}, ${b})`);
+  }
+});
+
+test('green heights: lowest and highest are taken inside the outline only, not from the ground around the green', () => {
+  // rising to the north-east: the corners of the square round the 8 m circle are lower and higher than anything on the green
+  const span = greens.heights(madeUpGreen({ z: (x, y) => 0.025 * (x + y + 20) }));
+  near(span.low, 0.025 * (20 - 8 * Math.SQRT2), 0.012, 'the lowest ground on the green (the square round it goes down to 0.1):');
+  near(span.high, 0.025 * (20 + 8 * Math.SQRT2), 0.012, 'the highest ground on the green (the square round it goes up to 0.9):');
+});
+
+test('green heights: the painting has north at the top, low ground blue and high ground red, and a fine line every 5 cm of height', () => {
+  const px = (art, x, y) => { const i = (Math.floor((art.top - y) * art.ppm) * art.w + Math.floor((x - art.left) * art.ppm)) * 4; return [...art.data.subarray(i, i + 4)]; };
+  // rising 2.5% to the east from 0 at x = -10: inside the 8 m circle the ground runs from 5 cm up to 45 cm up
+  const g = madeUpGreen({ z: (x) => 0.025 * (x + 10), sx: () => 0.025 });
+  const span = greens.heights(g);
+  near(span.low, 0.05, 0.008, 'the lowest ground inside the outline'); near(span.high, 0.45, 0.008, 'the highest ground inside the outline');
+  const share = (z) => (z - span.low) / (span.high - span.low);
+  const art = greens.paint(g, 8);
   assert.equal(art.data.length, art.w * art.h * 4);
   assert.ok(art.left <= -8 && art.left + art.w / art.ppm >= 8 && art.top >= 8 && art.top - art.h / art.ppm <= -8, 'the painting covers the whole green');
-  assert.equal(hex(art.data, pixel(art, 4, 4)), greens.COLOURS[5]);
-  assert.equal(hex(art.data, pixel(art, -4, 4)), greens.COLOURS[3]);
-  assert.equal(hex(art.data, pixel(art, -4, -4)), greens.COLOURS[1]);
-  assert.equal(hex(art.data, pixel(art, 4, -4)), greens.COLOURS[0]);
-  assert.equal(art.data[pixel(art, 4, 4) + 3], 255);
-  // rising 2.5% to the east from 0 at x = -10: the ground is 10, 20, 30 cm up at x = -6, -2, 2
-  const lined = greens.paint(madeUpGreen({ z: (x) => 0.025 * (x + 10), sx: () => 0.025 }), 8);
-  assert.equal(hex(lined.data, pixel(lined, 0.06, 0)), greens.COLOURS[2], 'plain colour between the lines');
-  for (const x of [-6, -2, 2]) {
-    const i = pixel(lined, x + 0.06, 0.06);
-    assert.ok(lined.data[i] < 220 - 25 && lined.data[i] > 120, `a faint darker line where the ground is ${Math.round(2.5 * (x + 10))} cm up (red ${lined.data[i]} against 220)`);
+  const west = px(art, -7.56, 0.3), east = px(art, 7.56, 0.3), mid = px(art, 1.06, 0.3);
+  assert.ok(west[2] > west[0] + 100, `the low west side is blue (${west})`);
+  assert.ok(east[0] > east[2] + 100, `the high east side is red (${east})`);
+  greens.heightColour(share(0.025 * 11.0625)).forEach((v, k) => near(mid[k], v, 3, 'between two lines the colour is the height colour and nothing else'));
+  assert.equal(mid[3], 255);
+  for (const x of [-6, -4, -2, 0, 2]) {   // 10, 15, 20, 25 and 30 cm up
+    const on = px(art, x + 0.06, 0.3), plain = greens.heightColour(share(0.025 * (x + 10)));
+    assert.ok(on[0] + on[1] + on[2] < plain[0] + plain[1] + plain[2] - 40, `a darker line where the ground is ${Math.round(2.5 * (x + 10))} cm up (${on.slice(0, 3)} against ${plain})`);
   }
+  // a grid is rows from the north: ground that is high in the north is red at the top of the painting
+  const tilted = greens.paint(madeUpGreen({ z: (x, y) => 0.01 * (y + 10), sy: () => 0.01 }), 8);
+  const north = px(tilted, 0.3, 7.31), south = px(tilted, 0.3, -7.31);
+  assert.ok(north[0] > north[2] + 100 && south[2] > south[0] + 100, `north ${north}, south ${south}`);
+  // dead flat: one colour, the middle one, with no lines and nothing undefined
+  const level = greens.paint(madeUpGreen(), 8);
+  assert.deepEqual(px(level, 0.3, 0.3).slice(0, 3), greens.heightColour(0.5));
+  assert.deepEqual(px(level, -5.3, 4.1), px(level, 0.3, 0.3));
 });
 
 test('green slopes: how much ground the Green view has to show, measured the way the hole is played', () => {
@@ -502,10 +549,13 @@ test('offline set: the stamp in sw.js matches the files, so phones are told when
 test('offline set: every file the app is made of is in it, and every file in it exists', () => {
   const root = new URL('../', import.meta.url);
   const list = shellList(fs.readFileSync(new URL('sw.js', root), 'utf8'));
-  const inFolder = (dir, end) => fs.readdirSync(new URL(dir + '/', root)).filter((f) => f.endsWith(end)).map((f) => `${dir}/${f}`);
+  const inFolder = (dir, end) => (fs.existsSync(new URL(dir + '/', root)) ? fs.readdirSync(new URL(dir + '/', root)) : []).filter((f) => f.endsWith(end)).map((f) => `${dir}/${f}`);
   const needed = ['./', 'index.html', 'manifest.webmanifest', ...inFolder('js', '.js'), ...inFolder('css', '.css'), ...inFolder('fonts', '.woff'), ...inFolder('courses', '.scorecard.json'), ...inFolder('courses', '.greens.json')];
   for (const f of needed) assert.ok(list.includes(f), `${f} is missing from the SHELL list in sw.js, so it would not be there with no signal`);
   for (const f of list) assert.ok(fs.existsSync(new URL(f === './' ? 'index.html' : f, root)), `${f} is listed in sw.js but does not exist`);
+  // every font or picture the page itself asks for by name must be in the set too, or it is missing with no signal
+  const page = fs.readFileSync(new URL('index.html', root), 'utf8') + fs.readFileSync(new URL('css/app.css', root), 'utf8');
+  for (const m of page.matchAll(/(?:href|src)="((?:fonts|icons)\/[^"]+)"|url\("?\.\.\/((?:fonts|icons)\/[^")]+)/g)) assert.ok(list.includes(m[1] || m[2]), `${m[1] || m[2]} is asked for by the page but is not in the SHELL list`);
   // the list of hole pictures is looked after by the page itself (js/holemaps.js), not kept in this set
   assert.ok(!list.some((f) => f.endsWith('.holemaps.json')));
 });

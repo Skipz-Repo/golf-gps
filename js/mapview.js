@@ -8,6 +8,8 @@ import { localInPicture } from './holemaps.js';
 const TILE = 256;
 const RAD = Math.PI / 180;
 
+const GROUND = '#e6eae4', FADE = 0.6;   // the pale ground around a hole picture, and how far the photo there is faded into it
+
 export class MapView {
   constructor(canvas, opts = {}) {
     this.canvas = canvas;
@@ -179,9 +181,11 @@ export class MapView {
     const { ctx, w, h, dpr } = this;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = 1;
-    ctx.fillStyle = '#0b2c20';
-    ctx.fillRect(0, 0, w, h);
     const pic = this.picture;
+    // The ground where nothing else is drawn. Around a hole picture it is pale, so the hole is the
+    // one thing in colour; a map with no picture stays dark, which its white outlines are drawn for.
+    ctx.fillStyle = pic ? GROUND : '#16202c';
+    ctx.fillRect(0, 0, w, h);
     const photo = this.source?.url ? this.source : null, over = this.over?.url ? this.over : null;
     const tiles = (draw) => {
       ctx.save();
@@ -205,6 +209,9 @@ export class MapView {
       if (photo) this._layer(photo, this.tiles, true, 0.6, pic);
       if (beneath) terrain(!!photo, pic);
     });
+    // Around a hole picture the photo is faded right back: the neighbouring holes and roads are still
+    // there to find your way by, but the hole in play stands out from them.
+    if (pic && (photo || beneath)) { ctx.fillStyle = GROUND; ctx.globalAlpha = FADE; ctx.fillRect(0, 0, w, h); ctx.globalAlpha = 1; }
     if (pic?.img) this._picture(pic);
     if (over && !beneath) tiles(() => terrain(!!(photo || pic.img), null));
     if (this.overlay) this.overlay(ctx, this);

@@ -15,13 +15,13 @@
 // Not kept here: aerial photo tiles, and the hole pictures with their index,
 // which the page looks after itself (js/holemaps.js) in a store of its own
 // that this file must leave alone.
-const STAMP = 'b3c898b30d4b';
+const STAMP = '1114db7b3135';
 const CACHE = 'golf-gps-' + STAMP;
 const HOLES = 'golf-gps-holes';
 const SHELL = [
   './', 'index.html', 'css/app.css', 'manifest.webmanifest',
   'js/app.js', 'js/geo.js', 'js/course.js', 'js/osm.js', 'js/score.js', 'js/store.js', 'js/tiles.js', 'js/mapview.js', 'js/holemaps.js', 'js/greens.js',
-  'courses/redwood-canyon.scorecard.json', 'courses/redwood-canyon.greens.json', 'icons/icon-180.png', 'icons/icon-192.png', 'fonts/cardo.woff', 'fonts/cardo-bold.woff', 'fonts/cardo-italic.woff', 'fonts/montserrat.woff',
+  'courses/redwood-canyon.scorecard.json', 'courses/redwood-canyon.greens.json', 'icons/icon-180.png', 'icons/icon-192.png',
 ];
 
 const sha1 = async (data) => [...new Uint8Array(await crypto.subtle.digest('SHA-1', data))].map((b) => b.toString(16).padStart(2, '0')).join('');
