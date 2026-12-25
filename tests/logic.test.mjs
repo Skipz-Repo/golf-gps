@@ -3,10 +3,12 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 
 import * as geo from '../js/geo.js';
-import { greenYardages, hazardsInPlay, frameHole, holeBearing } from '../js/course.js';
+import { greenYardages, hazardsInPlay, frameHole, holeBearing, circleRing } from '../js/course.js';
+import * as plan from '../js/plan.js';
+import * as store from '../js/store.js';
 import { parseOverpass, overpassQuery } from '../js/osm.js';
 import { newRound, totals, gir, shotLengths, clubStats, formatToPar } from '../js/score.js';
-import { makeFixture, T1, G1, T2, G2, G3, BRG1, LEN1, LEN2, along1, left1, madeUpGreen } from './fixture.mjs';
+import { makeFixture, T1, G1, T2, G2, G3, BRG1, LEN1, LEN2, along1, left1, right1, madeUpGreen } from './fixture.mjs';
 import * as greens from '../js/greens.js';
 import { shellList, shellStamp, stampIn, readFromDisk, checkStamp } from './stamp.mjs';
 import os from 'node:os';
@@ -201,6 +203,199 @@ test('framing: whole hole when far away, golfer-to-green when on the hole', () =
   near(geo.distance(hole(2).tee, hole(2).green.center), LEN2, 0.5);
 });
 
+// Hole 1 with its route bent: a corner 60 m right of the straight line, 190 m out. No hazards, so nothing moves a spot.
+const dogleg = () => ({ ...hole(1), hazards: [], line: [T1, right1(190, 60), G1] });
+
+test('framing: a hole that bends is centred on its route, with the corner in view', () => {
+  const straight = frameHole(hole(1), null), bent = frameHole(dogleg(), null);
+  near(straight.wide, 45, 0.01, 'a straight hole asks for the 45 m across it always did:');
+  near(bent.wide, 60 + 30, 0.5, 'the corner 60 m right of the line, and 15 m beside it either way:');
+  near(geo.distance(bent.center, geo.destination(straight.center, BRG1 + 90, 30)), 0, 0.5, 'the middle of the view moves half-way towards the corner:');
+  near(bent.span, straight.span, 0.01); near(bent.bearing, BRG1, 0.5);
+  const past = frameHole(dogleg(), along1(300));
+  near(past.wide, 45, 0.01, 'past the corner:');
+  near(geo.distance(past.center, frameHole(hole(1), along1(300)).center), 0, 0.5, 'past the corner the view is back on the line to the green');
+});
+
+const HIT = { onTee: true, tee: 210, fairway: 170 };   // metres
+
+test('guide line: a spot where the tee shot lands when the green is out of reach, and none when it is in reach', () => {
+  const { spots, fixed } = plan.lineFor(hole(1), T1, HIT);
+  assert.equal(spots.length, 1);
+  assert.deepEqual(fixed, [false]);
+  near(geo.distance(spots[0], along1(210)), 0, 1, 'the tee shot, 210 m down the hole:');
+  const [leg] = plan.legs(T1, spots, G1);
+  near(leg.shot, 210, 1); near(leg.leaves, LEN1 - 210, 1);
+  assert.equal(plan.lineFor(hole(3), hole(3).tee, HIT).spots.length, 0, 'a par 3 in reach needs no spot');
+  assert.equal(plan.lineFor(hole(1), along1(250), { ...HIT, onTee: false }).spots.length, 0, '126 m out, the green is the next shot');
+  assert.equal(plan.lineFor(hole(1), along1(120), { ...HIT, onTee: false }).spots.length, 1, 'off the tee the next shot is a fairway shot: 256 m is too far for 170');
+});
+
+test('guide line: a spot for every shot, and the last one leaves a full wedge, not a half shot', () => {
+  const { spots } = plan.lineFor({ ...hole(1), hazards: [] }, T1, { onTee: true, tee: 140, fairway: 100 });
+  assert.equal(spots.length, 3);
+  near(geo.distance(spots[0], along1(140)), 0, 1); near(geo.distance(spots[1], along1(240)), 0, 1);
+  near(geo.distance(spots[2], G1), 73, 1, '100 more would leave 36 m: the last spot is pulled back to leave about 80 yards:');
+  const l = plan.legs(T1, spots, G1);
+  near(l[1].shot, 100, 1); near(l[2].shot, 63, 1); near(l[2].leaves, 73, 1);
+});
+
+test('guide line: a par 3 is always a straight line to the flag, however short the golfer hits', () => {
+  const short = { onTee: true, tee: 100, fairway: 100 };
+  assert.ok(plan.lineFor(hole(1), T1, { ...short, par: 4 }).spots.length >= 2, 'on a par 4 a short hitter gets a spot for each shot');
+  assert.deepEqual(plan.lineFor(hole(1), T1, { ...short, par: 3, custom: [along1(150)] }), { spots: [], fixed: [] });
+});
+
+test('guide line: a green the next shot would finish within 20 m of is in reach, so there is no lay-up in front of it', () => {
+  const two = plan.lineFor(hole(1), T1, { onTee: true, tee: 201, fairway: 165 });   // 220 and 180 yards on a 411-yard hole: 11 yards short
+  assert.equal(two.spots.length, 1, 'the second shot goes at the green');
+  assert.equal(plan.lineFor(hole(1), T1, { onTee: true, tee: 201, fairway: 150 }).spots.length, 2, '25 m short is not in reach');
+});
+
+test('guide line: a spot keeps clear of water and sand: short of a creek it cannot clear by much, or to one side of a bunker', () => {
+  const at = (tee) => geo.distance(T1, plan.lineFor(hole(1), T1, { ...HIT, tee }).spots[0]);   // hole 1's creek crosses 230 m out
+  near(at(228), 213, 1, 'a shot that would stop 2 m short of the creek is laid up 15 m further back:');
+  near(at(240), 215, 1, 'a shot that would clear the creek by only 10 m is laid up short of it:');
+  near(at(262), 262, 1, 'a shot that clears it by 32 m is left alone:');
+  const sand = { ...hole(1), hazards: [{ type: 'bunker', shape: 'ring', pts: circleRing(right1(210, 8), 5) }] };
+  near(geo.distance(plan.lineFor(sand, T1, HIT).spots[0], left1(210, 12)), 0, 1, 'beside a bunker the spot moves 12 m to the open side rather than 20 m back:');
+});
+
+test('guide line: it follows the bend of the hole', () => {
+  const { spots } = plan.lineFor(dogleg(), T1, { onTee: true, tee: 150, fairway: 170 });
+  assert.equal(spots.length, 2);
+  near(geo.distance(spots[0], right1(143.1, 45.2)), 0, 1.5, 'the tee shot heads for the corner, not the flag:');
+  near(geo.distance(spots[1], right1(305, 22.9)), 0, 1.5, 'the second goes round the corner:');
+  assert.equal(plan.lineFor(dogleg(), along1(300), { ...HIT, onTee: false }).spots.length, 0);
+});
+
+test('guide line: a spot the golfer has moved stays put, with spots worked out up to it and after it', () => {
+  const mine = left1(200, 15);
+  const one = plan.lineFor(hole(1), T1, { ...HIT, custom: [mine] });
+  assert.deepEqual(one.fixed, [true]);
+  near(geo.distance(one.spots[0], mine), 0, 0.01);
+  const far = plan.lineFor(hole(1), T1, { onTee: true, tee: 100, fairway: 100, custom: [along1(330)] });
+  assert.deepEqual(far.fixed, [false, false, true], 'a moved spot far out of reach gets a spot for each shot on the way to it');
+  near(geo.distance(far.spots[0], along1(100)), 0, 1); near(geo.distance(far.spots[1], along1(200)), 0, 1); near(geo.distance(far.spots[2], along1(330)), 0, 0.01);
+  const long = plan.lineFor(hole(1), T1, { ...HIT, custom: [along1(250)] });
+  assert.deepEqual(long.fixed, [true], 'a spot the golfer put 40 m past their usual tee shot is still their tee shot: no spot is added before it');
+  assert.equal(plan.ahead(along1(250), along1(100), G1), true);
+  assert.equal(plan.ahead(along1(250), along1(260), G1), false, 'a spot behind the golfer is not ahead of them');
+  const walked = plan.lineFor(hole(1), along1(250), { ...HIT, onTee: false, custom: [along1(200)] });
+  assert.equal(walked.spots.length, 0, 'a moved spot the golfer has walked past is dropped');
+  assert.ok(!plan.lineFor(hole(1), along1(192), { ...HIT, onTee: false, custom: [along1(200)] }).fixed.includes(true), 'and so is one the golfer is standing on');
+});
+
+test('guide line: moved spots are kept in the order they are played, and one dropped on the green is taken out', () => {
+  const a = along1(150), b = along1(280);
+  assert.deepEqual(plan.tidy([b, a], hole(1)), [a, b]);
+  assert.deepEqual(plan.tidy([a, geo.destination(G1, 40, 9), b], hole(1)), [a, b], 'the green is 12 m across: a spot 9 m from the flag is on it');
+  assert.deepEqual(plan.tidy([geo.destination(G3, 0, 10)], hole(3)), [], 'a green with no outline is taken as 12 m');
+});
+
+test('hazards along the guide line: the pond beside the straight line drops out, and the one beside the line played comes in', () => {
+  const straight = hazardsInPlay(T1, hole(1));
+  const ponds = (list) => list.filter((z) => z.type === 'water').map((z) => z.side).join('');
+  assert.equal(ponds(straight), 'R', 'on the straight line: the pond 30 m right at 150 m, and not the one whose edge is 42 m left');
+  const bent = hazardsInPlay(T1, hole(1), { via: [left1(150, 30)] });
+  assert.equal(ponds(bent), 'L', 'played 30 m to the left: the pond on the left, and not the one on the right');
+  const creek = bent.find((z) => z.type === 'creek');
+  assert.equal(creek.side, 'X');
+  near(creek.reach, Math.hypot(230, 19.4), 3, 'the creek is measured from the golfer to where the second shot crosses it:');
+  assert.deepEqual(hazardsInPlay(T1, hole(1), { via: [] }), straight, 'with no spots it is the list it always was');
+});
+
+// A straight 400 m hole with a creek that runs up its right-hand side, 20 m from the line.
+const beside = () => {
+  const green = along1(400);
+  return { n: 9, line: [T1, green], tee: T1, green: { center: green, radius: 10 },
+    hazards: [{ id: 'c', type: 'creek', name: 'Creek', shape: 'line', pts: [right1(60, 20), right1(340, 20)] }] };
+};
+
+test('hazards along the guide line: a creek the line crosses twice is given at both crossings, the nearer first', () => {
+  // The golfer has moved the first spot 45 m right, over the creek: the tee shot crosses it 79.5 m up the hole,
+  // and the second shot crosses it again on the way back to the green, 302 m up.
+  const creeks = hazardsInPlay(T1, beside(), { via: [right1(178.875, 45)] });
+  assert.deepEqual(creeks.map((z) => z.type + z.side), ['creekX', 'creekX']);
+  near(creeks[0].reach, Math.hypot(79.5, 20), 1.5, 'the carry over the creek on the tee shot:');
+  near(creeks[0].carry, creeks[0].reach, 0.01);
+  near(geo.distance(creeks[0].reachPoint, right1(79.5, 20)), 0, 1.5, 'and that is where its label goes:');
+  near(creeks[1].reach, geo.distance(T1, right1(301.72, 20)), 1.5, 'and where the second shot meets it again:');
+  // Standing on the spot, only the crossing still ahead is left.
+  const later = hazardsInPlay(right1(178.875, 45), beside());
+  assert.equal(later.length, 1);
+  near(later[0].reach, geo.distance(right1(178.875, 45), right1(301.72, 20)), 1.5, 'from the spot:');
+});
+
+test('hazards: a creek that weaves over the line and back within 25 m is one entry, from where it is first met to where it is cleared', () => {
+  const h = { ...beside(), hazards: [{ id: 'c', type: 'creek', name: 'Creek', shape: 'line', pts: [left1(140, 10), right1(150, 10), right1(155, 10), left1(165, 10)] }] };
+  const [creek, ...more] = hazardsInPlay(T1, h);
+  assert.equal(more.length, 0);
+  assert.equal(creek.side, 'X');
+  near(creek.reach, 145, 1, 'first met:'); near(creek.carry, 160, 1, 'cleared:');
+});
+
+test('hazards along the guide line: a bunker just past a spot is still ahead on the line', () => {
+  const spot = along1(200);
+  const h = { ...beside(), hazards: [{ id: 'b', type: 'bunker', shape: 'ring', pts: circleRing(right1(206, 3), 2) }] };
+  const [bunker] = hazardsInPlay(T1, h, { via: [spot] });
+  assert.ok(bunker, 'six metres past the first spot is 206 m along the line, not 6 m: it is in play');
+  near(bunker.reach, 204, 1.5);
+});
+
+test('guide line: the next shot is the tee shot until the golfer is 60 m down the hole, however far behind the tee marker they stand', () => {
+  const h = dogleg();
+  assert.equal(plan.onTee(h, null), true, 'no position: the hole is shown from the tee');
+  assert.equal(plan.onTee(h, T1), true);
+  assert.equal(plan.onTee(h, geo.destination(T1, BRG1 + 180, 68)), true, 'on a tee box 68 m behind the mapped tee point');
+  assert.equal(plan.onTee(h, geo.destination(T1, BRG1 + 90, 90)), true, 'still on the green before, 90 m to the side of the tee');
+  assert.equal(plan.onTee(h, right1(50, 16)), true, '52 m down the first leg');
+  assert.equal(plan.onTee(h, right1(95, 30)), false, '100 m down the first leg, the tee shot has been played');
+  assert.equal(plan.onTee(h, along1(300)), false);
+  assert.equal(plan.onTee({ ...h, tee: null, line: [] }, along1(10)), false, 'a hole with no tee mapped has no tee shot');
+});
+
+test('guide line: a spot just behind the golfer, or one they have all but reached, is not ahead of them', () => {
+  const me = along1(150);
+  assert.equal(plan.ahead(along1(140), me, G1), false, '10 m behind');
+  assert.equal(plan.ahead(along1(130), me, G1), false, '20 m behind');
+  assert.equal(plan.ahead(along1(125), me, G1), false, '25 m behind');
+  assert.equal(plan.ahead(along1(160), me, G1), false, '10 m in front is reached');
+  assert.equal(plan.ahead(along1(170), me, G1), true, '20 m in front');
+});
+
+test('guide line: no spot for a shot of under 40 m', () => {
+  const short = { onTee: false, tee: 60, fairway: 60 };
+  // 100 m out with a 60 m shot: 60 would leave 40, a half shot; leaving a full wedge (73 m) would be a 27 m shot.
+  assert.equal(plan.lineFor({ ...hole(1), hazards: [] }, along1(LEN1 - 100), short).spots.length, 0);
+  assert.equal(plan.lineFor({ ...hole(1), hazards: [] }, along1(LEN1 - 120), short).spots.length, 1, 'from 120 m it is a 47 m shot: that one is drawn');
+});
+
+test('guide line: the two distances typed in Settings are kept between 50 and 400 of the unit shown, as the boxes say', () => {
+  const yd = geo.YARDS_PER_METRE;
+  near(plan.typedShot('220', yd), 201.168, 0.01, '220 yards in metres:');
+  near(plan.typedShot('220', 1), 220, 0.01);
+  near(plan.typedShot('9999', yd), 400 / yd, 0.01, 'no more than 400 yards:');
+  near(plan.typedShot('12.7', yd), 50 / yd, 0.01, 'no less than 50 yards:');
+  near(plan.typedShot('9999', 1), 400, 0.01); near(plan.typedShot('3', 1), 50, 0.01);
+  for (const junk of ['', '0', '-5', 'abc', 'NaN']) assert.equal(plan.typedShot(junk, yd), null, `"${junk}" is not a distance: the old one stays`);
+});
+
+test('guide line: moved lines read back from the phone are only ever lists of places', () => {
+  const a = { lat: 37.7280048, lon: -122.0807979 };
+  assert.deepEqual(store.cleanLines({ 1: [a], 9: [a, a] }), { 1: [a], 9: [a, a] });
+  for (const junk of [null, 'x', 7, [], [a]]) assert.deepEqual(store.cleanLines(junk), {}, `${JSON.stringify(junk)} is not a set of lines`);
+  assert.deepEqual(store.cleanLines({ 9: 'x', 10: [null], 11: [{ lat: 'a', lon: 2 }], 12: [a, { lat: 1 }], 13: [] }), { 12: [a] }, 'anything that is not a place is left out, and a hole left with none is dropped');
+});
+
+test('framing: a corner counts for less over the last 40 m before the golfer reaches it', () => {
+  const h = dogleg(), corner = right1(190, 60), leg = geo.distance(T1, corner);
+  const me = geo.destination(T1, geo.bearing(T1, corner), leg - 20);   // on the route, 20 m short of the corner
+  const plain = frameHole({ ...h, line: [T1, G1] }, me), bent = frameHole(h, me);
+  const off = 20 * Math.sin((Math.abs(geo.angleDiff(geo.bearing(me, corner), geo.bearing(me, G1))) * Math.PI) / 180);   // how far the corner lies off the line to the flag
+  near(geo.distance(bent.center, plain.center), off / 4, 0.3, 'half-way there it counts for half, and the view moves half of that:');
+});
+
 test('framing: beside the flag the map keeps the way the hole is played, and does not swing round to face the flag', () => {
   for (const side of [0, 90, 180, 270]) near(frameHole(hole(1), geo.destination(G1, side, 2)).bearing, BRG1, 0.5, `standing 2 m from the flag, on its ${side} side:`);
   near(frameHole(hole(1), geo.destination(G1, 90, 30)).bearing, 270, 1, '30 m to the east, the view still looks from the golfer to the green:');
@@ -280,10 +475,14 @@ test('hole maps index: 18 holes, every picture is there and is the size it says'
     const buf = fs.readFileSync(new URL(index.folder + h.file, dir));
     bytes += buf.length;
     assert.deepEqual(jpegSize(buf), { w: h.w, h: h.h }, `hole ${h.n}`);
-    assert.equal(h.mpp, 0.125);
+    // 12.5 cm of ground a pixel as drawn; the largest holes are packed a little coarser, to stay within a size a phone is known to cope with
+    assert.ok(h.mpp >= 0.125 && h.mpp <= 0.2, `hole ${h.n}: ${h.mpp} m a pixel`);
+    assert.ok(h.w * h.h <= 8.05e6, `hole ${h.n} is ${(h.w * h.h / 1e6).toFixed(1)} million pixels`);
+    // in the shape of a phone screen, so the picture fills it (the short holes are squarer: they also take in the ground round the green)
+    assert.ok(h.h / h.w >= 1.25 && h.h / h.w <= 1.85 && h.w * h.mpp >= 185, `hole ${h.n} is ${(h.w * h.mpp).toFixed(0)} m wide and ${(h.h * h.mpp).toFixed(0)} m long`);
     near(geo.distance(h.centre, { lat: 37.7261, lon: -122.082 }), 0, 2000, `hole ${h.n} is at the course`);
   }
-  assert.ok(bytes < 12e6, `all 18 are ${(bytes / 1e6).toFixed(1)} MB`);
+  assert.ok(bytes < 18e6, `all 18 are ${(bytes / 1e6).toFixed(1)} MB`);
   const card = JSON.parse(fs.readFileSync(new URL('redwood-canyon.scorecard.json', dir)));
   assert.equal(card.holeMaps, 'redwood-canyon.holemaps.json');
 });

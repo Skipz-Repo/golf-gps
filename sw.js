@@ -15,12 +15,12 @@
 // Not kept here: aerial photo tiles, and the hole pictures with their index,
 // which the page looks after itself (js/holemaps.js) in a store of its own
 // that this file must leave alone.
-const STAMP = '993590297b35';
+const STAMP = '1eb21b866c87';
 const CACHE = 'golf-gps-' + STAMP;
 const HOLES = 'golf-gps-holes';
 const SHELL = [
   './', 'index.html', 'css/app.css', 'manifest.webmanifest',
-  'js/app.js', 'js/geo.js', 'js/course.js', 'js/osm.js', 'js/score.js', 'js/store.js', 'js/tiles.js', 'js/mapview.js', 'js/holemaps.js', 'js/greens.js',
+  'js/app.js', 'js/geo.js', 'js/course.js', 'js/osm.js', 'js/score.js', 'js/store.js', 'js/tiles.js', 'js/mapview.js', 'js/holemaps.js', 'js/greens.js', 'js/plan.js',
   'courses/redwood-canyon.scorecard.json', 'courses/redwood-canyon.greens.json', 'icons/icon-180.png', 'icons/icon-192.png',
 ];
 

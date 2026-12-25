@@ -8,7 +8,9 @@ import { localInPicture } from './holemaps.js';
 const TILE = 256;
 const RAD = Math.PI / 180;
 
-const GROUND = '#e6eae4', FADE = 0.6;   // the pale ground around a hole picture, and how far the photo there is faded into it
+// The ground beyond a hole picture: a deep green like the pictures' own edges, and how far the photo there is
+// toned towards it. A picture fills the screen, so this only shows when the map is dragged or pinched out.
+const GROUND = '#3b4a37', FADE = 0.3;
 
 export class MapView {
   constructor(canvas, opts = {}) {
@@ -184,8 +186,7 @@ export class MapView {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = 1;
     const pic = this.picture;
-    // The ground where nothing else is drawn. Around a hole picture it is pale, so the hole is the
-    // one thing in colour; a map with no picture stays dark, which its white outlines are drawn for.
+    // The ground where nothing else is drawn: deep green beyond a hole picture, darker on a map with none.
     ctx.fillStyle = pic ? GROUND : '#16202c';
     ctx.fillRect(0, 0, w, h);
     const photo = this.source?.url ? this.source : null, over = this.over?.url ? this.over : null;
@@ -211,8 +212,7 @@ export class MapView {
       if (photo) this._layer(photo, this.tiles, true, 0.6, pic);
       if (beneath) terrain(!!photo, pic);
     });
-    // Around a hole picture the photo is faded right back: the neighbouring holes and roads are still
-    // there to find your way by, but the hole in play stands out from them.
+    // Beyond a hole picture the photo is toned a little towards the ground colour, so it sits back behind the picture.
     if (pic && (photo || beneath)) { ctx.fillStyle = GROUND; ctx.globalAlpha = FADE; ctx.fillRect(0, 0, w, h); ctx.globalAlpha = 1; }
     if (pic?.img) this._picture(pic);
     if (over && !beneath) tiles(() => terrain(!!(photo || pic.img), null));
@@ -242,8 +242,13 @@ export class MapView {
       el.setPointerCapture?.(e.pointerId);
       const p = pos(e);
       this._pointers.set(e.pointerId, p);
-      if (this._pointers.size === 1) this._tap = { ...p, t: performance.now(), moved: false };
-      else if (this._tap) this._tap.moved = true;
+      if (this._pointers.size === 1) {
+        this._tap = { ...p, t: performance.now(), moved: false };
+        this._held = this.onGrab?.(p) ?? null;   // something of the app's under the finger (a spot on the guide line): it is dragged, not the map
+      } else {
+        if (this._tap) this._tap.moved = true;
+        if (this._held != null) { this.onDrop?.(this._held, null); this._held = null; }   // a second finger lets go of it
+      }
       if (this._pointers.size === 2) this._pinchStart();
     });
     el.addEventListener('pointermove', (e) => {
@@ -253,7 +258,8 @@ export class MapView {
       this._pointers.set(e.pointerId, p);
       if (this._pointers.size === 1) {
         if (this._tap && Math.hypot(p.x - this._tap.x, p.y - this._tap.y) > 9) this._tap.moved = true;
-        if (this._tap?.moved) {
+        if (this._tap?.moved && this._held != null) this.onDrag?.(this._held, p);
+        else if (this._tap?.moved) {
           this._panBy(p.x - prev.x, p.y - prev.y);
           this.onUserMove?.();
         }
@@ -266,7 +272,9 @@ export class MapView {
       if (!this._pointers.has(e.pointerId)) return;
       const p = this._pointers.get(e.pointerId);
       this._pointers.delete(e.pointerId);
-      if (this._pointers.size === 0 && this._tap && !this._tap.moved &&
+      if (this._held != null) { // let go: dropped where it is if it was moved, otherwise nothing happens (a tap on it is not a tap on the map)
+        if (this._pointers.size === 0) { this.onDrop?.(this._held, this._tap?.moved && e.type === 'pointerup' ? p : null); this._held = null; }
+      } else if (this._pointers.size === 0 && this._tap && !this._tap.moved &&
           performance.now() - this._tap.t < 450 && e.type === 'pointerup') {
         this.onTap?.(this.unproject(p.x, p.y), p);
       }

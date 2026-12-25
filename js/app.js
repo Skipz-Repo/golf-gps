@@ -1,6 +1,6 @@
 // Screens and wiring. The maths lives in geo.js / course.js / score.js.
 
-import { distance, toYards, apart, keepIn } from './geo.js';
+import { distance, toYards, apart, keepIn, YARDS_PER_METRE } from './geo.js';
 import { teePoint, greenCenter, greenRing, greenYardages, hazardsInPlay, frameHole, defaultName } from './course.js';
 import { fetchCourseShapes, parseOverpass } from './osm.js';
 import { DEFAULT_CLUBS, newRound, totals, formatToPar, shotLengths, clubStats } from './score.js';
@@ -9,6 +9,7 @@ import { sourceFor, OVERLAYS } from './tiles.js';
 import { MapView } from './mapview.js';
 import { keptIndex, latestIndex, pictureUrl, savedCount, saveAll, saveBlocked, openPicture, allInPicture } from './holemaps.js';
 import * as greens from './greens.js';
+import * as plan from './plan.js';
 
 const COURSE_IDS = ['redwood-canyon'];
 // The Daylight look (the plan is at the top of css/app.css): navy ink on white, one yellow, and colour kept for data.
@@ -42,6 +43,7 @@ const S = {
   gps: { pos: null, acc: null, at: 0, err: null },
   sim: null, measure: null, placing: false, edit: null,
   auto: true, framedAt: null, live: null,
+  lines: {}, drag: null, // the guide lines this golfer has moved, by hole; and the spot being dragged just now
   map: null, watch: null, wake: null, busy: false,
   draft: null, shotSel: null, sheet: null, fromMark: false, sure: null,
 };
@@ -123,6 +125,7 @@ async function loadCourses() {
   S.course = S.courses[0] || null;
   if (!S.course) return;
   S.shapes = store.loadShapes(S.course.id);
+  S.lines = store.loadLines(S.course.id);
   if (!S.shapes && S.course.shapesFile) {
     try {
       const r = await fetch(`courses/${S.course.shapesFile}`);
@@ -309,6 +312,7 @@ function enterPlay(round) {
     S.map.setOverlay(OVERLAYS[S.settings.layer] || null);
     S.map.overlay = drawOverlay;
     S.map.onTap = onMapTap;
+    S.map.onGrab = grabSpot; S.map.onDrag = dragSpot; S.map.onDrop = dropSpot;
     S.map.onUserMove = () => { if (S.auto) { S.auto = false; renderPlay(); } };
     document.fonts?.ready.then(() => S.map.render());
   } else {
@@ -327,11 +331,56 @@ function computeLive() {
   const h = holeShape(cur());
   const me = playerPos();
   const from = me || (h && teePoint(h)) || null;
+  const guide = guideFor(h, me, from);
   S.live = {
     hole: h, me, from, fromTee: !me,
     y: h && from ? greenYardages(from, h) : null,
-    hz: h && from ? hazardsInPlay(from, h).slice(0, 6) : [],
+    guide, legs: h && from ? plan.legs(from, guide.spots, greenCenter(h)) : [],
+    hz: h && from ? hazardsInPlay(from, h, { via: guide.spots }).slice(0, 6) : [], // the hazards beside the line played
   };
+}
+
+// The guide line: a suggested way to play the hole from where the golfer stands, as a spot for each shot that
+// cannot yet reach the green. Spots the golfer has moved stay where they put them; one being dragged is at the finger.
+const lineOf = (n) => S.lines[n] || [];
+function guideFor(h, me, from) {
+  const none = { spots: [], fixed: [] };
+  if (!h || !from || !S.settings.guide || S.edit || !greenCenter(h)) return none;
+  const custom = S.drag ? plan.tidy([...S.drag.rest, S.drag.at], h) : lineOf(cur());
+  return plan.lineFor(h, from, { onTee: plan.onTee(h, me), tee: S.settings.teeShot, fairway: S.settings.fairwayShot, custom, par: S.course.par[cur() - 1] });
+}
+
+// Dragging a spot. The map tells the app when a finger comes down on one, moves with it, and lets go.
+function grabSpot(p) {
+  if (S.edit || S.placing || slopeShown() || !S.live?.guide.spots.length) return null;
+  const { spots, fixed } = S.live.guide;
+  let best = null;
+  spots.forEach((s, i) => { const q = S.map.project(s), d = Math.hypot(q.x - p.x, q.y - p.y); if (d <= 26 && (!best || d < best.d)) best = { i, d, dx: q.x - p.x, dy: q.y - p.y }; });
+  if (!best) return null;
+  const same = (a, b) => Math.abs(a.lat - b.lat) < 1e-9 && Math.abs(a.lon - b.lon) < 1e-9;
+  // the golfer's other spots stay as they are; the one picked up (theirs or a suggested one) follows the finger
+  return { hole: cur(), rest: lineOf(cur()).filter((c) => !(fixed[best.i] && same(c, spots[best.i]))), dx: best.dx, dy: best.dy };
+}
+function dragSpot(grab, p) {
+  if (grab.hole !== cur()) return;   // the hole was changed with the spot still held: it has been let go of
+  // A spot is never left where it could not be picked up again: off the screen, or under a card or the menu button.
+  const m = S.map, y = Math.min(Math.max(p.y + grab.dy, 19), m.h - 19);
+  const q = keepIn({ x: p.x + grab.dx, y, w: 26, h: 26 }, { left: 0, right: m.w }, S.over || {});
+  S.drag = { rest: grab.rest, at: m.unproject(q.x, q.y) };
+  computeLive();
+  S.map.render();
+}
+function dropSpot(grab, p) {
+  const h = holeShape(cur());
+  if (p && h && S.drag && grab.hole === cur()) { // let go after a move: keep it, unless it was left on the green or behind the golfer
+    const at = S.drag.at, from = S.live?.from;
+    const ahead = !from || plan.ahead(at, from, greenCenter(h));
+    const line = plan.tidy(ahead ? [...grab.rest, at] : grab.rest, h).map((q) => ({ lat: +q.lat.toFixed(7), lon: +q.lon.toFixed(7) }));
+    if (line.length) S.lines[cur()] = line; else delete S.lines[cur()];
+    store.saveLines(S.course.id, S.lines);
+  }
+  S.drag = null;
+  renderPlay();
 }
 
 function hazardText(z) {
@@ -380,6 +429,7 @@ function renderPlay() {
     S.measure ? `<button data-act="clearMeasure">${ICON.close}Clear</button>` : '',
     canPlace() && !S.edit ? `<button data-act="placeMe" aria-pressed="${S.placing}">Place me</button>` : '',
     !S.auto ? `<button data-act="recenter">${ICON.target}Re-center</button>` : '',
+    L.guide.fixed.includes(true) && !slope ? '<button data-act="resetLine">Reset line</button>' : '', // only while a spot the golfer moved is on the line
   ].join(''));
   $('#tools').classList.toggle('abreast', !!slope);
   setHTML($('#key'), slope ? `<div class="ramp" role="img" aria-label="The colours show height: blue is the lowest ground on the green, red the highest"><span>Low</span><i style="background:${RAMP_BAR}"></i><span>High</span></div>
@@ -399,11 +449,11 @@ function renderPlay() {
   } else if (!L.hole) {
     banner = 'No map for this hole yet. Open the menu to download the course map, or choose Edit this hole to place the tee and green yourself.';
   } else if (S.settings.preview && !S.sim) {
-    banner = 'Preview mode is on. Tap Place me, then tap the map to stand anywhere on the hole.';
+    banner = 'Preview mode. Tap Place me, then tap the map.';
   } else if (!S.settings.preview && !gpsUsable() && !S.sim) {
-    if (S.gps.err === 'denied') banner = 'Location is turned off for this app. Allow it in your phone settings, or tap Place me to try the hole from anywhere.';
-    else if (S.gps.pos) banner = 'You are not at the course, so distances are from the tee. Tap Place me to try any spot.';
-    else banner = 'Waiting for GPS. Distances are from the tee until it locks on.';
+    if (S.gps.err === 'denied') banner = 'Location is off for this app. Allow it in your phone\'s settings, or tap Place me.';
+    else if (S.gps.pos) banner = 'Not at the course. Tap Place me to try any spot.';
+    else banner = 'Waiting for GPS. Distances are from the tee.';
   }
   const b = $('#banner');
   setHTML(b, banner);
@@ -434,9 +484,11 @@ function covers() {
 function pad() {
   const box = (sel) => $(sel).getBoundingClientRect();
   const map = box('#map');
-  const p = { top: 18, bottom: map.bottom - box('#work').bottom + 8, left: 0, right: map.right - box('#side').left + 8 };
+  // The hole is fitted to the whole width of the screen: the cards float over the ground beside it.
+  const p = { top: 18, bottom: map.bottom - box('#work').bottom + 8, left: 0, right: 0, cards: map.right - box('#side').left + 8, width: map.width };
   if (!$('#banner').hidden) p.top = box('#banner').bottom - map.top + 12;
-  if (slopeShown()) { // the Green view: below the menu button, and above the key and the one line kept for the map's own buttons
+  if (slopeShown()) { // the Green view: left of the cards, below the menu button, and above the key and the one line kept for the map's own buttons
+    p.right = p.cards;
     p.top = Math.max(p.top, box('#menu').bottom - map.top + 6);
     p.bottom = map.bottom - box('#key').top + 56 + 6;
   }
@@ -458,9 +510,10 @@ function reframe() {
   const me = playerPos();
   const f = h && frameHole(h, me);
   const pic = S.map.picture;
-  // That stretch fills the height of the map: the hole, and little else. Close to the green the map stops
-  // closing in once 45 m of ground fit across, so the green and what lies beside it stay in view.
-  if (f) S.map.fit({ ...f, wide: 45, fill: 0.96 }, S.room);
+  // That stretch fills the height of the map, up the middle of the screen: the hole, and little else. A hole
+  // that bends is shown wide enough for its corners. Close to the green the map stops closing in once 45 m of
+  // ground would fit between the left edge and the cards, so the green is not hidden under them.
+  if (f) S.map.fit({ ...f, wide: Math.max(f.wide, (45 * S.room.width) / (S.room.width - S.room.cards)), fill: 0.96 }, S.room);
   else if (pic) S.map.fit({ center: pic.centre, bearing: pic.up, span: pic.h * pic.mpp * 0.7 }, S.room); // no tee or green yet: show the picture to place them on
   else S.map.setView({ center: (h && teePoint(h)) || me || S.course.approxCenter, zoom: 16.5, bearing: 0 });
   S.framedAt = me;
@@ -469,6 +522,7 @@ function reframe() {
 function goHole(n) {
   S.round.current = Math.max(1, Math.min(S.course.par.length, n));
   S.measure = null; S.placing = false; S.auto = true; S.green = false;
+  S.drag = null;   // a spot still held belongs to the hole just left
   if (S.edit) S.edit.tool = null;
   store.saveRound(S.round);
   showPicture();
@@ -504,6 +558,25 @@ function tag(ctx, x, y, text, { dot = null, dark = false, size = 16 } = {}) {
   ctx.fillStyle = dark ? PAPER : INK;
   ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
   ctx.fillText(text, x + (dot ? 5.5 : 0), y + 1);
+}
+
+// A spot's label: how far the shot to it is, and under that what it leaves to the green.
+const SPOT_TAG = { h: 38, big: `700 17px ${NUM_FONT}`, small: '600 10.5px "Avenir Next", Avenir, "Segoe UI", Roboto, sans-serif' };
+function spotTagWidth(ctx, big, small) {
+  ctx.font = SPOT_TAG.big; const a = ctx.measureText(big).width;
+  ctx.font = SPOT_TAG.small; return Math.max(a, ctx.measureText(small).width) + 18;
+}
+function spotTag(ctx, x, y, w, big, small) {
+  const h = SPOT_TAG.h, left = x - w / 2, top = y - h / 2;
+  ctx.beginPath();
+  if (ctx.roundRect) ctx.roundRect(left, top, w, h, 11); else ctx.rect(left, top, w, h);
+  ctx.save();
+  ctx.shadowColor = 'rgba(10,20,32,0.4)'; ctx.shadowBlur = 6; ctx.shadowOffsetY = 1;
+  ctx.fillStyle = PAPER; ctx.fill();
+  ctx.restore();
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillStyle = INK; ctx.font = SPOT_TAG.big; ctx.fillText(big, x, y - 6);
+  ctx.fillStyle = '#56657a'; ctx.font = SPOT_TAG.small; ctx.fillText(small, x, y + 10.5);
 }
 
 // The map of a green: its height colours cut to the green's outline, a pale rim, then the arrows.
@@ -591,7 +664,7 @@ function drawOverlay(ctx, v) {
         ctx.strokeStyle = wet ? STAKE : INK; ctx.lineWidth = 2; ctx.stroke();
       }
     }
-    if (h.line?.length >= 2) {
+    if (h.line?.length >= 2 && !S.live.guide.spots.length) { // the hole's route, unless the guide line already shows the way
       trace(h.line, false);
       ctx.setLineDash([3, 8]); ctx.strokeStyle = 'rgba(255,255,255,0.45)'; ctx.lineWidth = 1.4; ctx.stroke(); ctx.setLineDash([]);
     }
@@ -614,10 +687,10 @@ function drawOverlay(ctx, v) {
   }
 
   const g = h && greenCenter(h);
+  const spots = slope ? [] : S.live.guide.spots; // the Green view is for reading the green
   if (from && g) {
-    const a = P(from), b = P(g);
-    ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y);
-    cased(3, YELLOW); // the one yellow line: from where you stand to the flag
+    trace([from, ...spots, g], false);
+    cased(3, YELLOW); // the one yellow line: from where you stand to the flag, by way of the guide line's spots
   }
   if (y?.frontPoint) for (const p of [y.frontPoint, y.backPoint]) {
     const q = P(p);
@@ -631,19 +704,47 @@ function drawOverlay(ctx, v) {
     ctx.fillStyle = FLAG; ctx.fill(); ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.2; ctx.stroke();
   }
 
-  if (!slope) { // one label per hazard, sitting on its near edge; not in the Green view, which is for reading the green
-    ctx.font = `700 15px ${NUM_FONT}`;
+  let drawSpots = null;
+  if (!slope) { // not in the Green view, which is for reading the green
     // While the hole is fitted to the screen, a label that would be cut by the edge of the map, or lie under a card
     // or the menu button, is moved until it is whole and in the open (between the yardage card and the buttons the
     // map is open right across). A map the golfer has moved is left as it is.
     const room = S.auto && S.over ? { left: 0, right: v.w } : null;
+    // The guide line's spots: a yellow disc with the number of the shot, and beside it how far that shot is and
+    // what it leaves. The label goes on the side with more room; while a spot is dragged it rides above the finger.
+    const discs = spots.map((s) => { const q = P(s); return { x: q.x, y: q.y, w: 26, h: 26 }; });
+    const legs = S.live.legs, held = S.drag?.at;
+    const notes = spots.map((s, i) => {
+      const big = fmt(legs[i].shot), small = `leaves ${fmt(legs[i].leaves)}`, w = spotTagWidth(ctx, big, small), q = discs[i];
+      const mine = held && Math.abs(held.lat - s.lat) < 1e-9 && Math.abs(held.lon - s.lon) < 1e-9;
+      const box = { y: q.y, w, h: SPOT_TAG.h, big, small, mine };
+      if (mine) { const up = { ...box, x: q.x, y: q.y - 54 }; return room ? keepIn(up, room, S.over) : up; }
+      // right of the spot; left of it when a card or the edge of the screen is in the way there
+      const right = { ...box, x: q.x + 19 + w / 2 }, left = { ...box, x: q.x - 19 - w / 2 };
+      if (!room) return right;
+      const fits = (b) => { const k = keepIn(b, room, S.over); return k.x === b.x && k.y === b.y; };
+      return fits(right) ? right : keepIn(left, room, S.over);
+    });
+    ctx.font = `700 15px ${NUM_FONT}`;
     const labels = hz.slice(0, 4).filter((z) => z.reachPoint).map((z) => {
       const q = P(z.reachPoint), text = z.runs ? fmt(z.reach) : hazardText(z).nums;
       const label = { x: q.x, y: q.y, w: ctx.measureText(text).width + 29, h: 25, text, dot: z.type === 'bunker' ? SAND : WATER };
       return room ? keepIn(label, room, S.over) : label;
     });
-    // nearest first: a label that would lie on a nearer one is left off the map (the hole's menu still lists it)
-    for (const i of apart(labels)) tag(ctx, labels[i].x, labels[i].y, labels[i].text, { dot: labels[i].dot, size: 15 });
+    // The spots and their labels come first, then the hazards nearest first: a label that would lie on one
+    // already placed is left off the map (the hole's menu still lists it).
+    const all = [...discs, ...notes, ...labels], kept = new Set(apart(all));
+    labels.forEach((l, i) => { if (kept.has(discs.length + notes.length + i)) tag(ctx, l.x, l.y, l.text, { dot: l.dot, size: 15 }); });
+    drawSpots = () => { // drawn after the shots already played, so the shot ahead reads over the ones behind
+      spots.forEach((s, i) => {
+        const q = discs[i];
+        ctx.beginPath(); ctx.arc(q.x, q.y, 11, 0, 7);
+        ctx.fillStyle = YELLOW; ctx.fill(); ctx.strokeStyle = INK; ctx.lineWidth = 2; ctx.stroke();
+        ctx.fillStyle = INK; ctx.font = `700 13px ${NUM_FONT}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText(String(i + 1), q.x, q.y + 1);
+      });
+      notes.forEach((l, i) => { if (l.mine || kept.has(discs.length + i)) spotTag(ctx, l.x, l.y, l.w, l.big, l.small); });
+    };
   }
 
   const shots = rec().shots;
@@ -659,6 +760,7 @@ function drawOverlay(ctx, v) {
       ctx.fillText(String(i + 1), q.x, q.y + 1);
     });
   }
+  drawSpots?.();
 
   if (S.measure) {
     const m = P(S.measure);
@@ -857,6 +959,7 @@ function sheetMenu() {
     return `<span class="tag ${esc(z.type)}">${esc(h.label)}<span class="num">${h.nums}</span></span>`;
   }).join('');
   openSheet('menu', `<h2>Hole ${n}</h2><p class="sub">Par ${c.par[n - 1]}, ${cardYards(chosenTee().yards[n - 1])} ${unitWord()}, handicap ${c.handicap.men[n - 1]}</p>
+    ${planWords() ? `<p class="plan">${esc(planWords())}</p>` : ''}
     ${ahead ? `<div class="ahead" role="group" aria-label="Hazards ahead, from where you stand">${ahead}</div>` : ''}
     <nav class="menu"><button class="btn" data-act="scorecard">Scorecard</button>
     <button class="btn" data-act="shots">Shots on this hole</button>
@@ -864,6 +967,14 @@ function sheetMenu() {
     <button class="btn" data-act="courseMap">Course map</button>
     <button class="btn" data-act="settings">Settings</button>
     <button class="btn" data-act="leave">Leave round (it stays open)</button></nav>`);
+}
+
+// The guide line in words, for the hole's menu: each shot, and what the last one leaves.
+function planWords() {
+  const legs = S.live?.legs || [];
+  if (!legs.length) return '';
+  const own = S.live.guide.fixed.includes(true);
+  return `Guide line: ${legs.map((l) => fmt(l.shot)).join(', then ')} ${unitWord()}, leaving ${fmt(legs[legs.length - 1].leaves)} to the green.${own ? ' You moved it.' : ''}`;
 }
 
 function sheetCourseMap() {
@@ -883,13 +994,17 @@ function sheetSettings() {
     <label class="field"><span>Distances in</span><select data-set="units">${opt('yd', 'Yards', s.units)}${opt('m', 'Metres', s.units)}</select></label>
     ${S.maps ? `<label class="check"><span>Hole pictures<small>Use the drawn picture of each hole as the map. They are saved on this phone, so they work with no signal.</small></span><input type="checkbox" data-set="holePictures" ${s.holePictures ? 'checked' : ''}></label>` : ''}
     <label class="field"><span>Aerial photos</span><select data-set="imagery">${opt('best', 'Sharpest available', s.imagery)}${opt('naipca', 'California aerial photos, 60 cm', s.imagery)}${opt('usgs', 'USGS aerial photos, 2 m', s.imagery)}${opt('custom', 'My own tile address', s.imagery)}${opt('none', 'None, shapes only', s.imagery)}</select>
-      <small>Showing now: ${esc(sourceFor(s, S.course).label)}.${S.maps && s.holePictures ? ' With hole pictures on, the photo only shows faintly around the picture.' : ''}</small></label>
+      <small>Showing now: ${esc(sourceFor(s, S.course).label)}.${S.maps && s.holePictures ? ' With hole pictures on, the photo only shows beyond the edge of a hole\'s picture.' : ''}</small></label>
     <label class="field"><span>Terrain over the photo</span><select data-set="layer">${opt('shade', 'Hill shading', s.layer in OVERLAYS ? s.layer : 'off')}${opt('slope', 'Slope colours', s.layer)}${opt('off', 'Off', s.layer in OVERLAYS ? s.layer : 'off')}</select>
-      <small>From the USGS laser survey of the ground. It needs a signal${S.maps && s.holePictures ? ', and with hole pictures on, hill shading only shows around the picture' : ''}.</small></label>
+      <small>From the USGS laser survey of the ground. It needs a signal${S.maps && s.holePictures ? ', and with hole pictures on, hill shading only shows beyond the edge of a hole\'s picture' : ''}.</small></label>
     <label class="field"><span>Esri key, for the sharpest photos</span><input type="text" data-set="esriKey" value="${esc(s.esriKey)}" placeholder="Paste your key" autocapitalize="off" autocorrect="off" spellcheck="false">
       <small>Free at location.arcgis.com. With a key saved, Sharpest available uses Esri's photos, about a foot per pixel.</small></label>
     ${s.imagery === 'custom' ? `<label class="field"><span>Tile address</span><input type="url" data-set="customTiles" value="${esc(s.customTiles)}" placeholder="https://…/{z}/{x}/{y}.jpg" autocapitalize="off" autocorrect="off">
       <small>It must contain {z}, {x} and {y}. Only use a source you are allowed to use.</small></label>` : ''}
+    <label class="check"><span>Guide line<small>A suggested way to play each hole, with a spot where each shot should finish. Drag a spot to move it.</small></span><input type="checkbox" data-set="guide" ${s.guide ? 'checked' : ''}></label>
+    ${s.guide ? `<div class="pair"><label class="field"><span>Tee shot, ${unitWord()}</span><input type="number" inputmode="numeric" min="50" max="400" data-set="teeShot" value="${fmt(s.teeShot)}"></label>
+      <label class="field"><span>Fairway shot, ${unitWord()}</span><input type="number" inputmode="numeric" min="50" max="400" data-set="fairwayShot" value="${fmt(s.fairwayShot)}"></label></div>
+      <p class="hint">How far you usually hit. The guide line puts its spots that far apart, clear of water and sand.</p>` : ''}
     <label class="check"><span>Keep the screen on during a round</span><input type="checkbox" data-set="keepAwake" ${s.keepAwake ? 'checked' : ''}></label>
     <label class="check"><span>Preview mode<small>Place yourself by hand instead of using GPS, for trying the app at home.</small></span><input type="checkbox" data-set="preview" ${s.preview ? 'checked' : ''}></label>
     <div class="gap"></div>
@@ -952,6 +1067,7 @@ const A = {
   recenter: () => { S.auto = true; renderPlay(); reframe(); },
   placeMe: () => { S.placing = !S.placing; renderPlay(); },
   clearMeasure: () => { S.measure = null; renderPlay(); },
+  resetLine: () => { delete S.lines[cur()]; store.saveLines(S.course.id, S.lines); renderPlay(); },
   green: () => { S.green = !S.green; S.auto = true; renderPlay(); reframe(); },
   mark: () => {
     const me = playerPos();
@@ -1022,14 +1138,18 @@ document.addEventListener('click', (e) => {
 document.addEventListener('change', (e) => {
   const k = e.target.dataset?.set;
   if (!k) return;
-  S.settings[k] = e.target.type === 'checkbox' ? e.target.checked : e.target.value.trim();
+  if (k === 'teeShot' || k === 'fairwayShot') { // typed in yards or metres, kept in metres; nonsense is put back as it was
+    const m = plan.typedShot(e.target.value, S.settings.units === 'm' ? 1 : YARDS_PER_METRE);
+    if (m != null) S.settings[k] = m;
+    e.target.value = fmt(S.settings[k]);
+  } else S.settings[k] = e.target.type === 'checkbox' ? e.target.checked : e.target.value.trim();
   store.saveSettings(S.settings);
   if (k === 'imagery' || k === 'customTiles' || k === 'esriKey') S.map?.setSource(sourceFor(S.settings, S.course));
   if (k === 'layer') S.map?.setOverlay(OVERLAYS[S.settings.layer] || null);
   if (k === 'keepAwake' && inPlay()) keepAwake(S.settings.keepAwake);
   if (k === 'preview') S.auto = true;
   if (k === 'holePictures') showPicture();
-  if (k === 'imagery' || k === 'units' || k === 'esriKey' || k === 'holePictures') sheetSettings();
+  if (k === 'imagery' || k === 'units' || k === 'esriKey' || k === 'holePictures' || k === 'guide') sheetSettings();
   if (inPlay()) { renderPlay(); if (k === 'preview') reframe(); } else renderHome();
 });
 

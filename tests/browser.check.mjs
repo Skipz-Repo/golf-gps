@@ -375,12 +375,12 @@ await onTee(false);
 await shot('2-hole-live');
 ok('start round downloads the map; live yardages 177 / 164 / 151 (back, middle, front) from 150 m out; the menu names the bunker at 137/148; creek behind is dropped');
 
-// The Daylight look on the course: white panels, navy type, rounded buttons, figures in DIN, nothing in capitals.
+// The Daylight look on the course: white panels (a little see-through over the map), navy type, rounded buttons, figures in DIN, nothing in capitals.
 {
-  for (const sel of ['#menu', '#info', '[data-act="mark"]', '#nav button']) assert.equal(await css(sel, 'backgroundColor'), 'rgb(255, 255, 255)', sel);
+  for (const sel of ['#menu', '#info', '[data-act="mark"]', '#nav button']) assert.equal(await css(sel, 'backgroundColor'), 'rgba(255, 255, 255, 0.84)', sel);
   assert.equal(await css('#info', 'color'), NAVY);
   for (const sel of ['#yard .pin .num', '#yard .fb .num', '.marker .num']) assert.match(await css(sel, 'fontFamily'), /^"?DIN Alternate/, sel);
-  assert.equal(await css('[data-act="score"]', 'backgroundColor'), NAVY, 'the one navy button is the one every hole ends with: Score');
+  assert.equal(await css('[data-act="score"]', 'backgroundColor'), 'rgba(14, 34, 56, 0.82)', 'the one navy button is the one every hole ends with: Score');
   assert.equal(await css('[data-act="score"]', 'color'), 'rgb(255, 255, 255)');
   assert.ok(parseFloat(await css('[data-act="score"]', 'borderTopLeftRadius')) >= 14, 'the main button is rounded');
   assert.ok(parseFloat(await css('#info', 'borderTopLeftRadius')) >= 16, 'the yardages are on a card with rounded corners');
@@ -391,7 +391,8 @@ ok('start round downloads the map; live yardages 177 / 164 / 151 (back, middle, 
 ok('the Daylight look: white cards, navy type, rounded buttons, figures in DIN, no capitals');
 
 // The hole map is the whole screen: no bar across the top and no panel across the bottom. What is read and
-// pressed floats over it in cards down the right-hand side, and the hole is fitted into the room to their left.
+// pressed floats over it in cards down the right-hand side. The hole runs up the middle of the screen, and the
+// cards are a little see-through, so the map shows behind them.
 {
   const b = await boxes();
   assert.equal(await page.locator('#top, #dock, #chips').count(), 0, 'there is no top bar, no bottom panel and no list of hazards under the map');
@@ -407,10 +408,18 @@ ok('the Daylight look: white cards, navy type, rounded buttons, figures in DIN, 
   const small = await page.evaluate(() => [...document.querySelectorAll('#play button')].map((el) => ({ act: el.dataset.act, r: el.getBoundingClientRect() }))
     .filter(({ act, r }) => r.width && (r.width < 40 || r.height < 44)).map(({ act, r }) => `${act} ${r.width.toFixed(0)}x${r.height.toFixed(0)}`));
   assert.deepEqual(small, [], 'everything to press is big enough for a thumb');
-  const png = await grab(), dot = centroid(png, '#2f8cff'), pennant = centroid(png, FLAG), middle = (b.side.l - 8) / 2;
+  const png = await grab(), dot = centroid(png, '#2f8cff'), pennant = centroid(png, FLAG), middle = (b.map.l + b.map.r) / 2;
   assert.ok(Math.abs(dot.x / 2 - middle) <= 2 && Math.abs((pennant.x - 8.66) / 2 - middle) <= 2,
-    `the hole runs up the middle of the open part of the map, left of the cards (golfer at ${(dot.x / 2).toFixed(0)}, flag at ${((pennant.x - 8.66) / 2).toFixed(0)}, the middle is ${middle.toFixed(0)})`);
-  ok('the hole map is the whole screen; the yardages and buttons float in cards down the right, and the hole is fitted to their left');
+    `the hole runs up the middle of the screen (golfer at ${(dot.x / 2).toFixed(0)}, flag at ${((pennant.x - 8.66) / 2).toFixed(0)}, the middle is ${middle.toFixed(0)})`);
+  const glass = await page.evaluate(() => ['#menu', '#info', '#acts button:not(.primary)', '#acts button.primary', '#nav button'].map((sel) => {
+    const c = getComputedStyle(document.querySelector(sel));
+    return { sel, bg: c.backgroundColor, blur: c.backdropFilter || c.webkitBackdropFilter || '' };
+  }));
+  for (const g of glass) {
+    const alpha = Number((g.bg.match(/rgba\([^)]*,\s*([\d.]+)\)/) || [])[1] ?? 1);
+    assert.ok(alpha >= 0.7 && alpha <= 0.9 && /blur/.test(g.blur), `${g.sel} is a little see-through, with the map softened behind it (it is ${g.bg}, ${g.blur || 'no blur'})`);
+  }
+  ok('the hole map is the whole screen; the hole runs up its middle, and the yardages and buttons float over it in see-through cards');
 
   // Shorter screens (a small phone; the same phones with Safari's own bars showing) and an iPhone's rounded corners
   // (47 points kept clear for the clock at the top, 34 for the bar at the bottom): the cards shrink to fit and never meet.
@@ -460,10 +469,11 @@ ok('the Daylight look: white cards, navy type, rounded buttons, figures in DIN, 
 
 // A hazard beside or beyond the green can have its yardage label just where the menu button is. The label is then
 // drawn below the button, at its own place across the map: not beside the button, where the flag often is. Here:
-// 140 m to the right of the green and level with it, so the green's bunker is beyond the flag and to its left,
-// which is the top left corner of the map.
+// 140 m from the flag, off to the right of the green and 25 m short of it, so the green's bunker is beyond the flag
+// and well to its left: the top left corner of the map. (The hole now runs up the middle of the screen, so only a
+// hazard a good way left of the flag comes near the button.)
 {
-  const side = right1(LEN1, 140);
+  const side = right1(LEN1 - 25, 137.75);
   await ctx.setGeolocation({ latitude: side.lat, longitude: side.lon, accuracy: 4 });
   await page.waitForFunction(() => document.querySelector('#yard .pin .num')?.innerText === '153', null, { timeout: 8000 });
   await page.waitForTimeout(700);
@@ -669,11 +679,11 @@ ok('on a hole picture the app does not draw its own bunker and green shapes over
   assert.ok(asked.wideAround > 0, `they are still fetched around a picture that does not fill the map: ${JSON.stringify(asked)}`);
   assert.equal(asked.closeCovered, 0, `none are fetched where the picture fills the map: ${JSON.stringify(asked)}`);
   assert.ok(asked.photoBare.every((v) => v < 70), `by itself the photo is drawn at full strength: ${asked.photoBare}`);
-  assert.ok(asked.photoAround.every((v) => v > 140) && asked.photoAround.some((v) => v < 215), `around a hole picture the photo is faded right back, so the hole stands out: ${asked.photoAround}`);
-  assert.deepEqual(asked.groundAround, [230, 234, 228], 'with no photo, the ground around a hole picture is plain and pale');
+  assert.ok(asked.photoAround.every((v) => v < 90) && asked.photoAround[1] > asked.photoBare[1], `beyond a hole picture the photo is toned a little towards deep green, never washed out pale: ${asked.photoAround}`);
+  assert.deepEqual(asked.groundAround, [59, 74, 55], 'with no photo, the ground beyond a hole picture is a plain deep green, like the edges of the pictures');
   assert.ok(asked.groundBare.every((v) => v < 70), `a map with no picture and no photo stays dark, so its white outlines show: ${asked.groundBare}`);
 }
-ok('around a hole picture the photo is faded right back; with no photo the ground there is plain and pale');
+ok('beyond a hole picture there is no pale border: the photo keeps its strength, and with no photo the ground is deep green');
 ok('no photo is fetched for ground the hole picture covers or the panels hide; it still is around a picture');
 
 // ---------- the Green view ----------
@@ -844,13 +854,13 @@ ok('scoring: 5 on a par 4 shows +1 thru 1 and moves to hole 2');
   assert.ok(labels.some((l) => l.kind === 'water'), `the water further back along the hole keeps its own label: ${JSON.stringify(labels)}`);
   ok('labels on the map never lie on top of each other: of two bunkers side by side, the nearer one is labelled');
 
-  // Close in, the open part of the map shows about 25 m either side of the line to the flag, and a hazard in play
-  // can lie further out than that: off the left edge, or under the cards. Its label is still drawn, whole, at
-  // the edge nearest the hazard. Here: 100 m short of the green and 20 m right of the hole's line, the pair of
-  // bunkers ahead is 25 m and more to the left, which is off the left edge of the map.
-  const wide = destination(destination(T2, BRG2, LEN2 - 100), BRG2 + 90, 20);
+  // Close in, the map shows about 34 m either side of the line to the flag, and a hazard in play can lie further
+  // out than that: off the left edge, or under the cards. Its label is still drawn, whole, at the edge nearest
+  // the hazard. Here: 100 m short of the green and 45 m right of the hole's line, the bunker ahead is 25 m and
+  // more to the left of the hole's line, which puts it on the very left edge of the map.
+  const wide = destination(destination(T2, BRG2, LEN2 - 100), BRG2 + 90, 45);
   await ctx.setGeolocation({ latitude: wide.lat, longitude: wide.lon, accuracy: 5 });
-  await page.waitForFunction(() => document.querySelector('#yard .pin .num')?.innerText === '112', null, { timeout: 8000 });   // 102 m
+  await page.waitForFunction(() => document.querySelector('#yard .pin .num')?.innerText === '120', null, { timeout: 8000 });   // 110 m
   await page.waitForTimeout(700);
   await page.click('[data-act="menu"]');
   const near = (await flat('#sheet .ahead')).match(/Bunker left (\d+(?: \/ \d+)?)/)[1];
@@ -876,9 +886,10 @@ ok('scoring: 5 on a par 4 shows +1 thru 1 and moves to hole 2');
 
   // Between the yardage card and the buttons the map is open right across to the edge of the screen. A hazard
   // that shows there keeps its label on it: only a label that would lie on a card is moved clear of the card.
-  // Here: 100 m from the flag and well to the left of the hole's line, so that the pair of bunkers is 25 m and
-  // more to the right of the line to the flag, level with the open map between the cards.
-  const gap = destination(destination(T2, BRG2, 241.7), BRG2 - 90, 76.6);
+  // Here: 100 m from the flag and well to the left of the hole's line, so that the pair of bunkers is 15 m and
+  // more to the right of the line to the flag, level with the open map between the cards: the nearer one's
+  // label starts left of where the cards start and ends right of it.
+  const gap = destination(destination(T2, BRG2, 230), BRG2 - 90, 65);
   await ctx.setGeolocation({ latitude: gap.lat, longitude: gap.lon, accuracy: 5 });
   await page.waitForFunction(() => document.querySelector('#yard .pin .num')?.innerText === '109', null, { timeout: 8000 });   // 100 m
   await page.waitForTimeout(700);
@@ -889,7 +900,7 @@ ok('scoring: 5 on a par 4 shows +1 thru 1 and moves to hole 2');
   ok('a hazard that shows between the yardage card and the buttons has its label on it');
 
   await ctx.setGeolocation({ latitude: next.lat, longitude: next.lon, accuracy: 5 });   // and back to where the golfer was
-  await page.waitForFunction(() => !['335', '112', '109'].includes(document.querySelector('#yard .pin .num')?.innerText));
+  await page.waitForFunction(() => !['335', '112', '120', '109'].includes(document.querySelector('#yard .pin .num')?.innerText));
 }
 
 await page.click('[data-act="menu"]');
@@ -932,8 +943,8 @@ assert.equal(await text('#yard .pin .num'), '–');
 assert.match(await text('#banner'), /No map for this hole yet/);
 const mark4 = await seen(PIC4_MARK);
 {
-  const b = await boxes(), middle = b.side.l - 8;   // of the open part of the map, in the screenshot's pixels (two to a point)
-  assert.ok(Math.abs(mark4.x - middle) <= 40, `an unmapped hole is framed on its picture: the mark at its middle is at x ${mark4.x.toFixed(0)}; the middle of the open map is ${middle.toFixed(0)}`);
+  const middle = 390;   // of the screen, in the screenshot's pixels (two to a point): like every hole, it runs up the middle
+  assert.ok(Math.abs(mark4.x - middle) <= 40, `an unmapped hole is framed on its picture: the mark at its middle is at x ${mark4.x.toFixed(0)}; the middle of the screen is ${middle}`);
 }
 await shot('9-hole-without-map');
 { // A passing note that is up while a message is on the map lies under the message, whichever came first
@@ -977,9 +988,184 @@ assert.equal(await page.getAttribute('#note', 'aria-label'), 'Measured from the 
 assert.equal(await text('#yard .pin .num'), '411');      // 376 m: the full hole
 assert.equal(await flat('[data-act="score"]'), 'Score +1 thru 1');
 
+// Places on the map are found from the picture's two marks.
+const fromMarks = (png) => frame(centroid(png, MARKS[0].colour), MARKS[0], centroid(png, MARKS[1].colour), MARKS[1]);
+
+// ---------- the guide line ----------
+let movedLine = null;   // a moved line exactly as the app saved it: put back before the reload further down
+// From the tee of hole 1 (411 yards, straight). A 220-yard tee shot cannot reach the green, so the yellow line has
+// a spot where that shot would finish, 191 yards from the flag. The hole's menu says the same in words.
+{
+  await seen(MARKS[0].colour);
+  await page.waitForTimeout(600);
+  const yellowAt = (png, p, dx = 0, dy = 0) => { const [r, g, b] = colourAt(png, { x: p.x + dx * 2, y: p.y + dy * 2 }); return Math.abs(r - 255) <= 14 && Math.abs(g - 201) <= 14 && Math.abs(b - 40) <= 14; };
+  const disc = (png, p) => [[-7, 0], [7, 0], [0, -8], [0, 8], [6, 6], [-6, -6]].filter(([dx, dy]) => yellowAt(png, p, dx, dy)).length;
+  const planInMenu = async () => {
+    await page.click('[data-act="menu"]'); await page.waitForSelector('#sheet .menu');
+    const t = (await page.locator('#sheet .plan').count()) ? await flat('#sheet .plan') : '';
+    await closeMenu();
+    return t;
+  };
+  const aheadInMenu = async () => {
+    await page.click('[data-act="menu"]'); await page.waitForSelector('#sheet .menu');
+    const t = (await page.locator('#sheet .ahead').count()) ? await flat('#sheet .ahead') : '';
+    await closeMenu();
+    return t;
+  };
+  const drag = async (a, b) => { await page.mouse.move(a.x, a.y); await page.mouse.down(); await page.mouse.move(b.x, b.y, { steps: 6 }); await page.mouse.up(); await page.waitForTimeout(350); };
+  const css = (p) => ({ x: Math.round(p.x / 2), y: Math.round(p.y / 2) }), px = (p) => ({ x: p.x * 2, y: p.y * 2 });
+  const linesKept = () => page.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith('golfgps:lines:')).map((k) => JSON.parse(localStorage.getItem(k))));
+
+  let png = await grab();
+  const at = fromMarks(png), spot = at(201.17, 0), flagWas = centroid(png, FLAG);
+  assert.equal(disc(png, spot), 6, 'a yellow spot where a 220-yard tee shot finishes, 201 m up the hole');
+  assert.ok(disc(png, at(120, 0)) <= 2, 'and only the thin line on the way to it (it runs up the screen, so the two points above and below are on it)');
+  assert.ok(yellowAt(png, at(120, 0)) && yellowAt(png, at(315, 0)), 'the yellow line runs from the tee through the spot to the flag');   // (the shots marked earlier lie on it from 225 to 290 m)
+  assert.equal(await planInMenu(), 'Guide line: 220 yards, leaving 191 to the green.');
+  assert.doesNotMatch(await aheadInMenu(), /Water left/, 'played straight, the pond whose edge is 42 m left of the line is not in play');
+  const b0 = await boxes();
+  assert.ok(b0.banner && b0.banner.b <= b0.map.t + 76, `the message at the top is two lines at most, so the hole keeps nearly all of the map (it ends ${b0.banner?.b} from the top)`);
+  await shot('10c-guide-line');
+  ok('guide line: from the tee, a spot where the tee shot finishes; the menu gives the shot and what it leaves');
+
+  // Drag the spot up the hole and to the left. Its figures follow, the map stays where it is, and the line is kept.
+  const from = css(spot), to = css(at(240, -25));
+  await drag(from, to);
+  await page.waitForSelector('[data-act="resetLine"]');
+  png = await grab();
+  assert.equal(disc(png, px(to)), 6, 'the spot is where it was dropped');
+  assert.equal(disc(png, spot), 0, 'and no longer where it was');
+  const flagNow = centroid(png, FLAG);
+  assert.ok(Math.hypot(flagNow.x - flagWas.x, flagNow.y - flagWas.y) <= 2, `dragging a spot does not move the map (the flag was at ${flagWas.x.toFixed(0)}, ${flagWas.y.toFixed(0)}, now ${flagNow.x.toFixed(0)}, ${flagNow.y.toFixed(0)})`);
+  assert.equal(await page.locator('[data-act="recenter"]').count(), 0, 'and the map still follows the golfer');
+  const o = at(0, 0), u1 = at(1, 0), v1 = at(0, 1), U = { x: u1.x - o.x, y: u1.y - o.y }, V = { x: v1.x - o.x, y: v1.y - o.y }, per2 = U.x * U.x + U.y * U.y;
+  const d = { x: to.x * 2 - o.x, y: to.y * 2 - o.y }, along = (d.x * U.x + d.y * U.y) / per2, right = (d.x * V.x + d.y * V.y) / per2;
+  const want = [Math.hypot(along, right), Math.hypot(376 - along, right)].map((m) => m * 1.0936133);
+  const moved = await planInMenu(), said = moved.match(/^Guide line: (\d+) yards, leaving (\d+) to the green\. You moved it\./);
+  assert.ok(said && Math.abs(said[1] - want[0]) <= 1 && Math.abs(said[2] - want[1]) <= 1, `the menu gives the new shot and what it leaves (${want.map((w) => w.toFixed(1))}): "${moved}"`);
+  assert.match(await aheadInMenu(), /Water left/, 'the hazards listed are the ones beside the line as moved: played 25 m left, that pond is in play');
+  let kept = await linesKept();
+  assert.ok(kept.length === 1 && kept[0]['1']?.length === 1, `the moved line is kept on the phone, for hole 1: ${JSON.stringify(kept)}`);
+  await shot('10d-guide-line-moved');
+  ok('guide line: a spot can be dragged; its yardages follow, the map stays put, and the line is remembered for the hole');
+
+  // A tap on a spot is not a measure. A spot dropped on the green is taken away, and the suggestion comes back.
+  await page.mouse.click(to.x, to.y);
+  await page.waitForTimeout(250);
+  assert.equal(await page.locator('[data-act="clearMeasure"]').count(), 0, 'a tap on a spot does not start a measure');
+  await drag(to, css(at(376, 0)));
+  await page.waitForFunction(() => !document.querySelector('[data-act="resetLine"]'));
+  png = await grab();
+  assert.equal(disc(png, spot), 6, 'with the moved spot gone, the suggested one is back');
+  ok('guide line: a spot dropped on the green is removed');
+
+  // Reset line puts the suggestion back, and forgets the moved line.
+  await drag(from, css(at(180, 20)));
+  await page.waitForSelector('[data-act="resetLine"]');
+  const r = await boxes();
+  assert.ok(r.tools.l <= 14 && r.tools.r <= r.side.l - 6, `Reset line comes up with the map's own buttons, bottom left: ${JSON.stringify(r.tools)}`);
+  await page.click('[data-act="resetLine"]');
+  await page.waitForFunction(() => !document.querySelector('[data-act="resetLine"]'));
+  await page.waitForTimeout(300);
+  png = await grab();
+  assert.equal(disc(png, spot), 6, 'Reset line puts the suggested spot back');
+  kept = await linesKept();
+  assert.ok(kept.every((k) => !k['1']?.length), `and the moved line is forgotten: ${JSON.stringify(kept)}`);
+  assert.equal(await planInMenu(), 'Guide line: 220 yards, leaving 191 to the green.');
+  ok('guide line: Reset line puts the suggestion back');
+
+  // Each golfer sets how far they hit, in Settings. With a 250-yard tee shot the spot would sit 1.5 m short of the
+  // creek that crosses at 230 m, so it is laid up 15 m further back. The guide line can also be switched off.
+  const settings = async (change) => {
+    await page.click('[data-act="menu"]'); await page.click('#sheet [data-act="settings"]');
+    await change();
+    await page.click('#sheet [data-act="closeSheet"]'); await page.waitForTimeout(350);
+  };
+  await settings(async () => {
+    assert.equal(await page.inputValue('[data-set="teeShot"]'), '220');
+    assert.equal(await page.inputValue('[data-set="fairwayShot"]'), '180');
+    await page.fill('[data-set="teeShot"]', '250'); await page.press('[data-set="teeShot"]', 'Tab');
+  });
+  assert.equal(await planInMenu(), 'Guide line: 234 yards, leaving 178 to the green.');
+  png = await grab();
+  assert.equal(disc(png, at(213.6, 0)), 6, 'the spot is 16 m short of the creek');
+  await settings(() => page.uncheck('[data-set="guide"]'));
+  png = await grab();
+  assert.ok(disc(png, at(213.6, 0)) <= 2 && disc(png, spot) <= 2 && yellowAt(png, at(120, 0)), 'with the guide line switched off there is only the straight line to the flag');
+  assert.equal(await planInMenu(), '');
+  await settings(async () => { await page.check('[data-set="guide"]'); await page.fill('[data-set="teeShot"]', '220'); await page.press('[data-set="teeShot"]', 'Tab'); });
+  assert.equal(await planInMenu(), 'Guide line: 220 yards, leaving 191 to the green.');
+  ok('guide line: tee-shot and fairway-shot distances are set in Settings; a spot is kept clear of water; the line can be switched off');
+
+  // A shorter hitter: 140 and 120 yards make three spots on hole 1. The menu gives each shot in turn and what the
+  // LAST one leaves. Moving a second spot keeps the first. The two boxes take 50 to 400.
+  await settings(async () => {
+    await page.fill('[data-set="teeShot"]', '9999'); await page.press('[data-set="teeShot"]', 'Tab');
+    assert.equal(await page.inputValue('[data-set="teeShot"]'), '400', 'the tee-shot box takes no more than the 400 it says');
+    await page.fill('[data-set="fairwayShot"]', '7'); await page.press('[data-set="fairwayShot"]', 'Tab');
+    assert.equal(await page.inputValue('[data-set="fairwayShot"]'), '50', 'and the fairway-shot box no less than the 50 it says');
+    await page.fill('[data-set="teeShot"]', '140'); await page.press('[data-set="teeShot"]', 'Tab');
+    await page.fill('[data-set="fairwayShot"]', '120'); await page.press('[data-set="fairwayShot"]', 'Tab');
+  });
+  assert.equal(await planInMenu(), 'Guide line: 140, then 93, then 99 yards, leaving 80 to the green.', 'three shots, and what the last of them leaves');
+  png = await grab();
+  const s1 = at(128.02, 0), s2 = at(212.7, 0);
+  assert.ok(disc(png, s1) >= 5 && disc(png, s2) >= 5 && disc(png, at(303, 0)) >= 5, 'a spot for each of the three shots');
+  await drag(css(s2), css(at(212.7, 25)));
+  await drag(css(s1), css(at(128.02, -15)));
+  kept = await linesKept();
+  assert.ok(kept.length === 1 && kept[0]['1']?.length === 2, `moving a second spot keeps the first: ${JSON.stringify(kept)}`);
+  movedLine = await page.evaluate(() => { const k = Object.keys(localStorage).find((key) => key.startsWith('golfgps:lines:')); return [k, localStorage.getItem(k)]; });
+  if (await page.locator('[data-act="resetLine"]').count()) await page.click('[data-act="resetLine"]');
+  await page.waitForTimeout(300);
+  await settings(async () => {
+    await page.fill('[data-set="teeShot"]', '220'); await page.press('[data-set="teeShot"]', 'Tab');
+    await page.fill('[data-set="fairwayShot"]', '180'); await page.press('[data-set="fairwayShot"]', 'Tab');
+  });
+  assert.equal(await planInMenu(), 'Guide line: 220 yards, leaving 191 to the green.');
+  ok('guide line: the menu gives every shot and what the last one leaves; a second moved spot keeps the first; the distance boxes keep to 50 to 400');
+
+  // A spot is only kept where it makes sense, and where it can be picked up again. Let go behind the golfer, it
+  // is not kept. Held while the hole changes, it is let go of. Dragged under the buttons, it stops at their edge.
+  await drag(from, css(at(-5, 20)));
+  kept = await linesKept();
+  assert.ok(kept.every((k) => !k['1']?.length) && !(await page.locator('[data-act="resetLine"]').count()), `a spot let go behind the golfer is not kept: ${JSON.stringify(kept)}`);
+  if (await page.locator('[data-act="resetLine"]').count()) await page.click('[data-act="resetLine"]');
+  await page.waitForTimeout(300);
+  png = await grab();
+  assert.equal(disc(png, spot), 6, 'and the suggested spot is back where it was');
+
+  await page.mouse.move(from.x, from.y); await page.mouse.down(); await page.mouse.move(from.x - 30, from.y - 10, { steps: 4 });
+  await page.evaluate(() => document.querySelector('[data-act="next"]').click());
+  await page.waitForTimeout(250);
+  await page.mouse.up(); await page.waitForTimeout(350);
+  kept = await linesKept();
+  assert.ok(kept.every((k) => !k['2']?.length), `a spot still held when the hole changes is not saved as the next hole's line: ${JSON.stringify(kept)}`);
+  await page.click('[data-act="prev"]');
+  await seen(MARKS[0].colour); await page.waitForTimeout(700);
+  kept = await linesKept();
+  assert.ok(kept.every((k) => !k['1']?.length), `and hole 1 has no line it was not given: ${JSON.stringify(kept)}`);
+  png = await grab();
+  const at2 = fromMarks(png), spot2 = at2(201.17, 0);
+  assert.equal(disc(png, spot2), 6, 'back on hole 1 the suggested spot is where it was');
+
+  const cards = await boxes();
+  const under = { x: Math.round((cards.work.l + cards.work.r) / 2), y: Math.round(cards.work.t + 30) }, stop = { x: Math.round(cards.work.l - 19), y: under.y };
+  await drag(css(spot2), under);
+  png = await grab();
+  assert.ok(disc(png, px(stop)) >= 5, `a spot dragged under the buttons stops at their edge, where it can still be picked up (looked at ${stop.x}, ${stop.y}; the buttons start at ${cards.work.l})`);
+  await drag(stop, css(at2(180, 20)));
+  png = await grab();
+  assert.equal(disc(png, at2(180, 20)), 6, 'and from there it is picked up and moved again');
+  assert.equal(await page.locator('[data-act="recenter"]').count(), 0, 'without the map having moved');
+  if (await page.locator('[data-act="recenter"]').count()) await page.click('[data-act="recenter"]');
+  if (await page.locator('[data-act="resetLine"]').count()) await page.click('[data-act="resetLine"]');
+  await page.waitForTimeout(300);
+  ok('guide line: a spot behind the golfer is not kept; one held while the hole changes is let go of; one dragged under the buttons stops at their edge');
+}
+
 // From the tee the whole hole is on screen, pond included. Places are found from the picture's two marks.
 // The map is drawn out to half the size first (as a pinch would), to bring the ground beside the picture into view.
-const fromMarks = (png) => frame(centroid(png, MARKS[0].colour), MARKS[0], centroid(png, MARKS[1].colour), MARKS[1]);
 {
   await seen(MARKS[0].colour);
   await page.mouse.move(270, 420);   // drawn out about a point on the right, so the ground left of the picture comes into view
@@ -1027,6 +1213,7 @@ ok('preview mode: from the tee reads 411, then follows a hand-placed marker');
 let blocked = 0;
 await page.route('**/courses/test/holes/hole-01.png*', (route) => { blocked++; route.abort(); });
 indexDelay = 6000;
+await page.evaluate(([k, v]) => localStorage.setItem(k, v), movedLine);   // the two moved spots, exactly as the app saved them earlier
 const reloaded = Date.now();
 await page.reload();
 await page.waitForSelector('[data-act="resume"]');
@@ -1046,6 +1233,16 @@ indexDelay = 0;
 assert.equal(blocked, 0, 'a saved picture is read from the phone without asking the network');
 assert.equal(pictureRequests, 1, 'the picture was downloaded exactly once in the whole run');
 ok('after a reload with the network cut for it and a 6 second wait for the list, the saved hole picture shows at once; it was only ever downloaded once');
+{
+  const back = await page.waitForSelector('[data-act="resetLine"]', { timeout: 3000 }).catch(() => null);
+  assert.ok(back, 'a guide line the golfer moved is still there when the app is opened again');
+  await page.click('[data-act="menu"]'); await page.waitForSelector('#sheet .menu');
+  assert.match((await page.locator('#sheet .plan').count()) ? await flat('#sheet .plan') : '', /^Guide line: 14[012], then 10[123] yards, leaving 18[012] to the green\. You moved it\.$/, 'both moved spots, where they were left');
+  await closeMenu();
+  if (back) await page.click('[data-act="resetLine"]');
+  await page.waitForTimeout(300);
+  ok('guide line: a moved line is read back from the phone when the app opens again');
+}
 await page.click('[data-act="menu"]');
 await page.click('#sheet [data-act="scorecard"]');
 assert.match(await flat('#sheet'), /\+1 thru 1/i);

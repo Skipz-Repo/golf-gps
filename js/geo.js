@@ -124,6 +124,20 @@ export function distanceToPath(p, path) {
   return best;
 }
 
+// How far along `path` the point of it nearest to `p` lies, metres.
+export function alongPath(p, path) {
+  let best = Infinity, at = 0, run = 0;
+  for (let i = 0; i < path.length - 1; i++) {
+    const a = toLocal(p, path[i]), b = toLocal(p, path[i + 1]);
+    const dx = b.x - a.x, dy = b.y - a.y, len = Math.hypot(dx, dy);
+    const t = len ? Math.max(0, Math.min(1, -(a.x * dx + a.y * dy) / (len * len))) : 0;
+    const d = Math.hypot(a.x + dx * t, a.y + dy * t);
+    if (d < best) { best = d; at = run + len * t; }
+    run += len;
+  }
+  return at;
+}
+
 export function pathLength(path) {
   let d = 0;
   for (let i = 0; i < path.length - 1; i++) d += distance(path[i], path[i + 1]);

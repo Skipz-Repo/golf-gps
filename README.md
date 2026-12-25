@@ -1,8 +1,9 @@
 # Golf GPS
 
 A personal golf GPS web app: live yardages to the front, center and back of the
-green, hazard distances, tap-to-measure, a slope map of each green, shot
-tracking and scoring. Built to be
+green, hazard distances, a guide line that suggests how to play each hole
+(and can be moved with a finger), tap-to-measure, a slope map of each green,
+shot tracking and scoring. Built to be
 added to an iPhone home screen. First course: Redwood Canyon Golf Course,
 Castro Valley, CA.
 
@@ -21,7 +22,7 @@ own phone.
 The first time, tap "Download course map" while you have a signal. After that
 the yardages work without one.
 
-The hole pictures (about 10 MB for Redwood Canyon's 18) save themselves the
+The hole pictures (about 16 MB for Redwood Canyon's 18) save themselves the
 first time the app is open with a signal. The home screen says how many are on
 the phone: "Hole maps: 18 of 18 saved on this phone." Once they are, the map
 shows with no signal at all.
@@ -201,6 +202,46 @@ saving and moving on), and on the published address with the network cut
 four screen sizes; after it, labels on the map keep off the cards and the
 menu button themselves instead of the whole strip down the right.
 
+Fill the screen, and the guide line (built 2026-12-24, after the hole screen
+went live). Each hole's picture was drawn again, wider, in the shape of a
+phone screen and centred on its hole, so it covers the screen from edge to
+edge wherever the golfer stands on the hole: there is no pale ground beside
+it any more. The hole runs up the middle of the whole screen and the cards
+float over it, a little see-through. The five longest holes are packed a
+little coarser than the rest (14 to 18 cm of ground a pixel instead of
+12.5), so no picture is larger than the largest of the first set. The yellow
+line is now a guide line: on a par 4 or 5 it goes by way of a numbered spot
+for each shot that cannot yet reach the green, placed along the hole's
+mapped route from two distances set in Settings (tee shot and fairway shot,
+220 and 180 yards to start) and kept clear of water and sand; beside each
+spot is how far that shot is and what it leaves. A par 3 is a straight line.
+A spot can be dragged; its figures and the hazards beside the line follow;
+a moved line is remembered for that hole on that phone, and Reset line puts
+the suggestion back. A spot cannot be added by hand, only moved, or taken
+away by dropping it on the green. Checked in desktop Chrome at iPhone size
+on the real course data: all 18 holes from the tee, from 120 m short and in
+the Green view; six holes as seen from home, with the message up; four
+holes standing at each guide spot; three other screen sizes; with the photo
+servers cut off; a spot dragged on hole 9, then the menu and Settings. And
+by sums, with the app's own framing (`check_cover.mjs`, in the folder that
+makes the pictures): every picture covers the whole screen from the tee,
+with a message up, and every 10 m along the route, on eight screen shapes.
+An independent review found nothing that breaks the app or loses saved
+data; what it did find was fixed, each with a check written first. A creek
+the guide line crosses more than once is now given at every crossing (it was
+given at the second). The first shot is planned with the tee-shot distance
+until the golfer is 60 m down the hole, however far behind or beside the
+mapped tee point they stand. The two distance boxes keep what is typed
+between 50 and 400 of the unit shown. A spot being dragged stops at the edge
+of the cards and of the screen, so it can always be picked up again; one
+still held when the hole changes is let go of. A moved line that cannot be
+read back from the phone is ignored instead of stopping the round. After the
+fixes, in the iPhone Simulator's Safari (real WebKit, as a web page): a spot
+dragged by touch under the buttons stopped at their edge and was picked up
+again from there. No check yet covers: a spot's label with its two figures
+swapped, the guide using the next hole's par, or a spot picked up in the
+hole editor, Place me mode or the Green view.
+
 Not yet checked: the course map download against the real Redwood Canyon data
 in OpenStreetMap; real GPS on the course; on a real iPhone, whether Safari
 keeps the saved hole pictures and the app's own files, how sharp the pictures
@@ -216,6 +257,7 @@ and Avenir Next, or on a screen 320 points wide.
 
 - `index.html`, `css/app.css`, `js/app.js`: screens and wiring
 - `js/geo.js`, `js/course.js`, `js/score.js`: distance, yardage and score maths
+- `js/plan.js`: the guide line: where each shot's spot goes, and what it leaves
 - `js/osm.js`: turns OpenStreetMap golf mapping into holes
 - `js/mapview.js`, `js/tiles.js`: the canvas map and where its photos come from
 - `js/holemaps.js`: the drawn hole pictures: where each sits on the ground, and
