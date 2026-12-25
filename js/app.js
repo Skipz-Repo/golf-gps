@@ -461,10 +461,6 @@ function renderPlay() {
   // A passing note ("Course map downloaded", "Tee placed") goes under the message, whichever of the two came up first.
   document.documentElement.style.setProperty('--under', banner ? `${Math.round(b.getBoundingClientRect().bottom + 8)}px` : '0px');
 
-  // A hole picture credits its own sources. Layers the index says are from those same sources are not named again.
-  const pictured = S.map?.picture?.img ? S.maps : null, named = pictured?.covers || [];
-  const layer = (l) => (l && !named.includes(l.id) ? l.credit : '');
-  setHTML($('#credit'), [pictured?.credit, layer(S.map?.source), layer(S.map?.over), S.shapes?.source === 'osm' ? 'Shapes © OpenStreetMap contributors' : '', slope ? S.greens.credit : ''].filter(Boolean).map(esc).join('<br>'));
   // A message that came or grew, or in the Green view a taller key, has left the map less room than the hole
   // was fitted into: fit it again, unless the golfer has moved the map. More room is left alone until the next
   // fit, so the map does not rescale each time something small comes and goes.
@@ -966,7 +962,16 @@ function sheetMenu() {
     <button class="btn" data-act="editHole">Edit this hole</button>
     <button class="btn" data-act="courseMap">Course map</button>
     <button class="btn" data-act="settings">Settings</button>
-    <button class="btn" data-act="leave">Leave round (it stays open)</button></nav>`);
+    <button class="btn" data-act="leave">Leave round (it stays open)</button></nav>
+    ${credits().length ? `<p class="credits">${credits().map(esc).join('<br>')}</p>` : ''}`);
+}
+
+// Where what is on the map comes from. Nothing is printed over the map itself: this is the foot of the hole's menu.
+// A hole picture credits its own sources. Layers the index says are from those same sources are not named again.
+function credits() {
+  const pictured = S.map?.picture?.img ? S.maps : null, named = pictured?.covers || [];
+  const layer = (l) => (l && !named.includes(l.id) ? l.credit : '');
+  return [pictured?.credit, layer(S.map?.source), layer(S.map?.over), S.shapes?.source === 'osm' ? 'Shapes © OpenStreetMap contributors' : '', slopeShown() ? S.greens.credit : ''].filter(Boolean);
 }
 
 // The guide line in words, for the hole's menu: each shot, and what the last one leaves.

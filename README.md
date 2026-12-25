@@ -242,6 +242,18 @@ again from there. No check yet covers: a spot's label with its two figures
 swapped, the guide using the next hole's par, or a spot picked up in the
 hole editor, Place me mode or the Green view.
 
+Small print (2026-12-24): nothing is printed over the map about where it comes
+from. The same lines (the hole pictures' photo and height sources, the live
+photo and terrain layers when they show, "Shapes © OpenStreetMap
+contributors", and the green slopes' source while the Green view is up) are
+now the last lines of the hole's menu, one tap from the map. They were moved,
+not dropped: OpenStreetMap's licence asks that its credit can be found by the
+people using the map. With the small print gone, the map's own buttons and the
+Green view's key sit at the bottom of the screen and a green is fitted a
+little larger. Checked: the changed checks were each seen to fail on the
+screen as it was; holes 9 and 13 by eye at iPhone size on the real course,
+from the tee, 120 m short, in the Green view and with the menu open.
+
 Not yet checked: the course map download against the real Redwood Canyon data
 in OpenStreetMap; real GPS on the course; on a real iPhone, whether Safari
 keeps the saved hole pictures and the app's own files, how sharp the pictures
@@ -271,7 +283,8 @@ and Avenir Next, or on a screen 320 points wide.
   `tests/stamp.mjs` writes its stamp (see "Publishing a change")
 - `docs/design.md`: why it is built this way and what comes later
 
-Course shapes are © OpenStreetMap contributors (ODbL).
+Course shapes are © OpenStreetMap contributors (ODbL). In the app that credit,
+with the photo and height sources, is at the foot of each hole's menu.
 
 ## The map layers
 

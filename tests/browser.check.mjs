@@ -280,16 +280,8 @@ async function seen(hex, ms = 4000) { // wait until something in that colour has
   }
 }
 
-// How far across the map the small print in the corner can reach, tried with a long line of it.
-const smallPrintReach = () => page.evaluate(() => {
-  const c = document.querySelector('#credit'), was = c.innerHTML;
-  c.textContent = 'Hole pictures: a long line of small print about where the photographs and the heights of the ground came from';
-  const right = c.getBoundingClientRect().right;
-  c.innerHTML = was;
-  return right;
-});
 // Where the parts of the hole screen are, in the screen's own points. A part that is not showing is null.
-const boxes = (on = page) => on.evaluate(() => Object.fromEntries(['map', 'menu', 'banner', 'side', 'info', 'work', 'acts', 'nav', 'corner', 'tools', 'key', 'credit'].map((id) => {
+const boxes = (on = page) => on.evaluate(() => Object.fromEntries(['map', 'menu', 'banner', 'side', 'info', 'work', 'acts', 'nav', 'corner', 'tools', 'key'].map((id) => {
   const el = document.querySelector('#' + id), r = el && !el.hidden ? el.getBoundingClientRect() : null;
   return [id, r && r.width ? { l: r.left, r: r.right, t: r.top, b: r.bottom, w: r.width, h: r.height } : null];
 })));
@@ -302,6 +294,13 @@ const ok = (name) => { results.push(name); };
 await page.goto('http://127.0.0.1:8765/');
 await page.waitForSelector('.tee');
 const flat = async (sel) => (await text(sel)).replace(/\s+/g, ' ');
+// Where the picture, the photo and the map's shapes come from. It is not on the map: it is at the foot of the hole's menu.
+const creditsInMenu = async () => {
+  await page.click('[data-act="menu"]'); await page.waitForSelector('#sheet .menu');
+  const t = (await page.locator('#sheet .credits').count()) ? await flat('#sheet .credits') : '';
+  await closeMenu();
+  return t;
+};
 assert.match(await text('#home'), /Redwood Canyon\s+Golf Course/i);
 assert.match(await text('#home'), /5,801/);
 assert.match(await text('#home'), /not on this phone yet/);
@@ -539,7 +538,7 @@ ok('the hole picture sits where the ground is: both marks land within 2 px, on t
   await page.waitForSelector('[data-act="recenter"]');
   await page.waitForTimeout(400);
   const t = await boxes();
-  assert.ok(t.tools.l <= 14 && t.tools.b <= t.credit.t && t.tools.r <= t.side.l - 6, `the map's own buttons come up in the bottom left corner, above the small print: ${JSON.stringify(t.tools)}`);
+  assert.ok(t.tools.l <= 14 && Math.abs(t.tools.b - (844 - 8)) <= 1 && t.tools.r <= t.side.l - 6, `the map's own buttons come up in the bottom left corner, with nothing under them: ${JSON.stringify(t.tools)}`);
   const was = centroid(await grab(), '#2f8cff');
   await page.click('[data-act="menu"]');
   await page.click('#sheet [data-act="editHole"]');
@@ -573,15 +572,9 @@ ok('the hole picture sits where the ground is: both marks land within 2 px, on t
   const gone = centroid(await grab(), FLAG);
   assert.ok(Math.hypot(gone.x - flag.x, gone.y - flag.y) <= 2, `the map stays as it was while the golfer moves a few metres (the flag was at ${flag.x.toFixed(0)}, ${flag.y.toFixed(0)}, now ${gone.x.toFixed(0)}, ${gone.y.toFixed(0)})`);
   await standAt(348, '31');
-  const again = await grab(), back = centroid(again, FLAG), meNow = centroid(again, '#2f8cff');
+  const back = centroid(await grab(), FLAG);
   assert.ok(Math.hypot(back.x - flag.x, back.y - flag.y) <= 2, `and when they step back (the flag was at ${flag.x.toFixed(0)}, ${flag.y.toFixed(0)}, now ${back.x.toFixed(0)}, ${back.y.toFixed(0)})`);
   ok('standing by the green: the map does not rescale as the golfer shifts about, and still shows 45 m from side to side');
-
-  // The golfer's own dot is low in the middle of the map. The small print in the corner must stop short of it,
-  // however long that print is.
-  const edge = await smallPrintReach();
-  assert.ok(edge <= meNow.x / 2 - 12, `the small print stops short of the golfer's dot (it reaches ${edge.toFixed(0)}; the dot is at ${(meNow.x / 2).toFixed(0)})`);
-  ok('the small print in the corner of the map never lies over the golfer\'s dot');
   await standAt(226, '164');   // back to 150 m short, where the next checks stand
 }
 
@@ -595,14 +588,13 @@ ok('course map report says what was found and what is missing');
 await page.mouse.click(150, 300);
 await page.waitForSelector('[data-act="clearMeasure"]');
 await shot('3-measure');
+{ // the holder of the map's own buttons runs along the bottom of the map: beside a button, the finger is on the map
+  const t = (await boxes()).tools;
+  const under = await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.id, [t.r + 40, (t.t + t.b) / 2]);
+  assert.equal(under, 'map', 'beside the Clear button a tap reaches the map');
+}
 await page.click('[data-act="clearMeasure"]');
 await page.waitForFunction(() => !document.querySelector('[data-act="clearMeasure"]'));
-{ // the small print lies over the bottom left corner of the map: a tap on it is a tap on the map
-  const small = (await boxes()).credit;
-  await page.mouse.click((small.l + small.r) / 2, (small.t + small.b) / 2);
-  assert.ok(await page.waitForSelector('[data-act="clearMeasure"]', { timeout: 3000 }).catch(() => null), 'a tap on the small print in the corner measures to that spot on the map');
-  if (await page.locator('[data-act="clearMeasure"]').count()) await page.click('[data-act="clearMeasure"]');
-}
 ok('tap to measure shows and clears');
 
 // Mark a shot here, pick driver (sheet closes itself), walk 74 m, mark again: first shot = 81 yd.
@@ -622,11 +614,18 @@ await page.waitForTimeout(1800);
 await shot('5-hole-closer');
 ok('shot tracking: two taps per shot; 74 m between marks reads 81 yd with the club attached');
 
+// Nothing is printed over the map about where it comes from. That is at the foot of the hole's menu, one tap away.
+{
+  assert.equal(await page.locator('#credit').count(), 0, 'the hole screen has no place for small print');
+  assert.doesNotMatch(await text('#play'), /OpenStreetMap|USDA|USGS/, 'no small print over the map');
+  // one credit for the picture; the photo and shading around it are from the same two sources and are not named again
+  assert.equal(await creditsInMenu(), 'Hole pictures: USDA NAIP 2022 photo, USGS 3DEP terrain Shapes © OpenStreetMap contributors', 'the sources are named at the foot of the hole\'s menu');
+  ok('no small print over the map: where the picture and the map\'s shapes come from is at the foot of the hole\'s menu');
+}
+
 // 76 m out the bunker beside the green is big on screen. The picture already shows it and the green.
 {
   const png = await grab(), at = fromDotAndFlag(png, 300);
-  // one credit for the picture; the photo and shading around it are from the same two sources and are not named again
-  assert.equal((await text('#credit')).replace(/\s+/g, ' '), 'Hole pictures: USDA NAIP 2022 photo, USGS 3DEP terrain Shapes © OpenStreetMap contributors');
   assert.deepEqual(colourAt(png, at(357.5, -20)), rgb(PIC_BASE), 'no sand shape over a bunker the picture already shows');
   assert.deepEqual(colourAt(png, at(370, -6)), rgb(PIC_BASE), 'no white wash over a green the picture already shows');
   assert.ok(ringShare(png, at(376, 0), 12 * at.perM, '#ffffff', 150, 250) < 0.2, 'no outline round a green the picture already shows'); // its left side: clear of the flag and the line of play
@@ -708,7 +707,7 @@ ok('no photo is fetched for ground the hole picture covers or the panels hide; i
   // The open part of the map (in the screenshot's pixels, two to a point): below the menu button, above the key
   // and the row kept for the map's own buttons, and left of the cards.
   const g = await boxes(), free = { top: g.menu.b * 2, bottom: (g.key.t - 56) * 2, right: (g.side.l - 8) * 2 };
-  assert.ok(g.key.l <= 14 && g.key.r <= g.side.l - 6 && g.key.b <= g.credit.t && g.credit.b <= 844, `the key is a card in the bottom left corner, above the small print and clear of the cards: ${JSON.stringify(g.key)}`);
+  assert.ok(g.key.l <= 14 && g.key.r <= g.side.l - 6 && Math.abs(g.key.b - (844 - 8)) <= 1, `the key is a card in the bottom left corner, with nothing under it, and clear of the cards: ${JSON.stringify(g.key)}`);
   const png = await grab();
   const all = patch(png, SHADES, free.top, free.bottom, 9, 12, free.right);
   const across = all.x1 - all.x0, down = all.y1 - all.y0, perM = (across + down) / 2 / 24, mid = { x: (all.x0 + all.x1) / 2, y: (all.y0 + all.y1) / 2 };
@@ -742,10 +741,6 @@ ok('no photo is fetched for ground the hole picture covers or the panels hide; i
   assert.ok(countAround(png, '#ffffff', onScreen(-5, -5), 3 * perM, 10) >= 150, 'white arrows on the low ground');
   assert.ok(countAround(png, '#ffffff', onScreen(q, q), 3 * perM, 10) >= 150, 'white arrows on the high ground');
   ok('Green view: arrows are white, with a dark edge, on every colour');
-
-  // In the Green view the small print is under the key, and may be as wide as the key, but no wider: it keeps off the cards.
-  const reach = await smallPrintReach();
-  assert.ok(reach <= g.key.r + 0.5, `in the Green view the small print is no wider than the key above it (it reaches ${reach.toFixed(0)}; the key ends at ${g.key.r.toFixed(0)})`);
 
   // Tap the green to measure a putt: the Clear button comes up in the corner. Room was kept for it, so the green
   // does not jump as it appears. Then drag the map: Re-center comes up beside it. Both must stay on the open part
@@ -826,8 +821,11 @@ await page.click('[data-act="saveScore"]');
 await page.waitForFunction(() => document.querySelector('.marker .num')?.innerText === '2');
 assert.equal(await flat('[data-act="score"]'), 'Score +1 thru 1');
 assert.equal(await flat('#hole'), '2 Par 4 366 yd');
-assert.match(await text('#credit'), /USDA NAIP 2022, via CDFW/);   // hole 2 has no usable picture, so it is the old map
-assert.doesNotMatch(await text('#credit'), /Hole pictures/);
+{ // hole 2 has no usable picture, so it is the old map
+  const from = await creditsInMenu();
+  assert.match(from, /USDA NAIP 2022, via CDFW/);
+  assert.doesNotMatch(from, /Hole pictures/);
+}
 await page.waitForTimeout(300);
 await shot('7-hole-2');
 ok('scoring: 5 on a par 4 shows +1 thru 1 and moves to hole 2');
@@ -930,10 +928,10 @@ assert.notEqual(await text('#yard .pin .num'), '–');
   // (half of this green lies under hole 3's fairway, which the app tints when no hole picture is up: the tint must not be laid over the slope colours)
   assert.ok(across >= 0.8 * free.right, `and it uses the width of the open part of the map (${across} of ${free.right})`);
   assert.ok(Math.abs(across / deep - WIDE.across / WIDE.deep) < 0.2, `drawn in its true shape (${(across / deep).toFixed(2)} wide for 1 deep)`);
-  assert.match(await text('#credit'), /Green slopes: made up for the tests/);
+  assert.match(await creditsInMenu(), /Green slopes: made up for the tests/);
   assert.deepEqual(await labelsOnMap(), [], 'the Green view is for reading the green: no hazard yardage labels on it');
   await page.click('[data-act="green"]');
-  assert.doesNotMatch(await text('#credit'), /Green slopes/);
+  assert.doesNotMatch(await creditsInMenu(), /Green slopes/);
   ok('Green view: a green much wider than it is deep is fitted across the open part of the map, with no hazard tags; the slope map\'s source is named while it is up');
 }
 // Hole 4 is not in the fixture at all.
@@ -1190,8 +1188,9 @@ let movedLine = null;   // a moved line exactly as the app saved it: put back be
   await page.waitForTimeout(300);
   const off = await grab();
   assert.throws(() => centroid(off, MARKS[0].colour), /hardly any/);
-  assert.doesNotMatch(await text('#credit'), /Hole pictures/);
-  assert.match(await text('#credit'), /USDA NAIP 2022, via CDFW/);
+  const from = await creditsInMenu();
+  assert.doesNotMatch(from, /Hole pictures/);
+  assert.match(from, /USDA NAIP 2022, via CDFW/);
   assert.ok(colourAt(off, at(158, 30))[2] >= 100, 'the pond is drawn the old way again, with its blue shape');
   assert.ok(ringShare(off, at(376, 0), 12 * at.perM, '#ffffff', 150, 250) >= 0.8, 'the green has its white outline again');
   await setHolePictures(true);
